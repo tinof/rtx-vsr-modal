@@ -88,6 +88,7 @@ __all__ = (
     "UpscaleWorker",
     "api",
     "DRIVER_VERSION",
+    "VERIFIED_HOST_DRIVERS",
     "_warn_on_driver_mismatch",
     "NVENC_MAX_MBPS",
     "UPSCALE_QUALITIES",
@@ -141,6 +142,10 @@ app = modal.App(os.getenv("MODAL_APP_NAME", "rtx-media-upscaler"))
 # every GPU type. So we install that one library from the matching driver package.
 # Keep this in sync with the host driver reported by nvidia-smi.
 DRIVER_VERSION = "580.95.05"
+# Host drivers on which the verification protocol (docs/VERIFICATION.md) passed
+# with this image's NGX library; add a driver here only after that protocol
+# passes on it.
+VERIFIED_HOST_DRIVERS = frozenset({DRIVER_VERSION, "610.57.04", "620.70.06"})
 DRIVER_RUN_URL = (
     f"https://us.download.nvidia.com/XFree86/Linux-x86_64/{DRIVER_VERSION}"
     f"/NVIDIA-Linux-x86_64-{DRIVER_VERSION}.run"
@@ -251,7 +256,7 @@ jobs_volume = modal.Volume.from_name("rtx-upscaler-jobs", create_if_missing=True
 
 
 def _warn_on_driver_mismatch() -> None:
-    """The baked NGX library must match the host driver, which Modal upgrades on its own."""
+    """Log host NVIDIA driver status, warning only for unverified host drivers."""
     result = subprocess.run(
         ["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"],
         capture_output=True,
@@ -259,12 +264,21 @@ def _warn_on_driver_mismatch() -> None:
         check=False,
     )
     host_version = result.stdout.strip().splitlines()[0].strip() if result.stdout.strip() else ""
-    if host_version and host_version != DRIVER_VERSION:
+    if not host_version:
+        return
+    if host_version in VERIFIED_HOST_DRIVERS:
         print(
-            f"WARNING: host NVIDIA driver is {host_version} but this image bundles "
-            f"libnvidia-ngx from {DRIVER_VERSION}. If super-resolution fails with "
-            f"NvVFX_Load error -12, set DRIVER_VERSION = \"{host_version}\" and redeploy."
+            f"host NVIDIA driver {host_version} is verified with "
+            f"libnvidia-ngx from {DRIVER_VERSION}."
         )
+        return
+    print(
+        f"WARNING: host NVIDIA driver is {host_version}, which is not on the verified "
+        f"list; this image bundles libnvidia-ngx from {DRIVER_VERSION}. If "
+        f"super-resolution fails with NvVFX_Load error -12, set "
+        f'DRIVER_VERSION = "{host_version}" and redeploy; if the verification '
+        f"protocol passes, add it to VERIFIED_HOST_DRIVERS."
+    )
 
 
 @app.cls(
