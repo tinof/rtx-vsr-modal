@@ -1,0 +1,9 @@
+{
+  "name": "nvidia-nsight",
+  "author": {
+    "name": "NVIDIA",
+    "url": "https://developer.nvidia.com/nsight-ai"
+  },
+  "homepage": "https://developer.nvidia.com/nsight-ai",
+  "repository": "https://github.com/NVIDIA/nsight"
+}

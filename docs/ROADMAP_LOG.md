@@ -4,6 +4,23 @@ Closed steps and items of [`ROADMAP.md`](../ROADMAP.md), newest first. Each clos
 as `## <date>: <ID> <title> (PR #<n>)`, with its full text and the gate evidence. IDs listed here are
 never reused.
 
+## 2026-12-14: E1.16 Trim CLAUDE.md (PR #17)
+
+- [E1.16][desk] Trim CLAUDE.md (51486 bytes, budget 24000): move detail to its topic doc or the
+  log. Gate: `size-check.sh --all` shows CLAUDE.md within 24,000 bytes, and every hard constraint
+  and the verification protocol are still in CLAUDE.md or behind a link from it.
+
+- **Evidence:** `size-check.sh --all` reports no row for CLAUDE.md (9,421 bytes, budget 24,000).
+  CLAUDE.md keeps the API contract, the seven hard constraints and the video-path guardrails, and
+  links to docs/VIDEO-PIPELINE.md, docs/HDR-AND-CONTAINERS.md and docs/VERIFICATION.md (the full
+  verification protocol). Cross-references in README.md, ROADMAP.md, docs/PERF-HISTORY.md and
+  `.claude/workflow.md` point at the new sections and at the `rtx_vsr/` modules of PR #16.
+- **Review:** Tier 2 run as Tier 1 (builders gemini and claude); CodeRabbit found two checks moved
+  verbatim that contradicted recorded measurements (segmented HDR fps, HEVC level above
+  4096x2176); both fixed in docs/VERIFICATION.md.
+- **Resolution:** CLAUDE.md is 9 KB; the detail lives in three topic docs. The vendored agent skills
+  ship separately in PR #18.
+
 ## 2026-12-14: E1.3 Split `modal_app.py` into modules under `rtx_vsr/` (PR #16)
 
 - [E1.3][desk] Split `modal_app.py` (3,326 lines, limit 800) into modules by concern, with

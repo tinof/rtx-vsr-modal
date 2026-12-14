@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "nvidia-cuda-docs": {
+      "url": "https://api.copilot.nsight.ngc.nvidia.com/mcp/cuda-docs"
+    }
+  }
+}
