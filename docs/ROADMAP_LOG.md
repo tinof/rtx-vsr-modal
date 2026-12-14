@@ -4,6 +4,42 @@ Closed steps and items of [`ROADMAP.md`](../ROADMAP.md), newest first. Each clos
 as `## <date>: <ID> <title> (PR #<n>)`, with its full text and the gate evidence. IDs listed here are
 never reused.
 
+## 2026-12-14: F2.1 Driver pin policy (steering)
+
+- [F2.1][owner] Decide the policy: keep the 580 pin and warn only for drivers not yet verified, or
+  move the pin after the verification protocol on both drivers. Gate: the decision recorded in this
+  item.
+
+- **Decided 2026-12-14 (owner):** keep the `DRIVER_VERSION` 580.95.05 pin and warn only for host drivers not yet verified (610.57.04 and 620.70.06 are); moving the pin was not taken. F2.2 now implements the allow-list.
+- **Evidence:** the owner's answer in the steering session of 2026-12-14.
+
+## 2026-12-14: E2.1 pytest as a dev dependency (steering)
+
+- [E2.1][owner] Decide whether to add pytest as a dev dependency (`[dependency-groups]` in
+  `pyproject.toml`). When the owner declines, E2.2 and E2.3 leave the roadmap with the decision
+  in the log, and E2 closes. Gate: the decision recorded in this item.
+
+- **Decided 2026-12-14 (owner):** add pytest as a dev dependency; declining it was not taken. E2.2 is startable.
+- **Evidence:** the owner's answer in the steering session of 2026-12-14.
+
+## 2026-12-14: F6.1 MaxFALL crop and MaxCLL percentile policy (steering)
+
+- [F6.1][owner] Decide whether MaxFALL excludes letterbox bars and whether MaxCLL uses or logs the
+  99.99th percentile alongside raw max. Gate: the decision recorded in this item.
+
+- **Decided 2026-12-14 (owner):** MaxFALL excludes letterbox bars; MaxCLL keeps the raw max as the signalled value and the log also prints the 99.99th percentile. New steps F6.2 (code) and F6.3 (GPU check).
+- **Evidence:** the owner's answer in the steering session of 2026-12-14.
+
+## 2026-12-14: F8.1 Where the `mkvdovi` handoff runs (steering)
+
+- [F8.1][owner] Decide where `mkvdovi` runs: a local post-step in `modal_client.py` (`--dovi`,
+  keeps the Modal image small) or inside the Modal GPU worker after `_mux_matroska` (400+ fps CUDA
+  analysis, no local NVIDIA GPU needed; pairs with `hdr-analyze` E19.5). Gate: the decision
+  recorded in this item.
+
+- **Decided 2026-12-14 (owner):** `mkvdovi` runs as a local post-step in `modal_client.py` (`--dovi`); running it in the Modal GPU worker was not taken. F8.2 now needs only E2.2.
+- **Evidence:** the owner's answer in the steering session of 2026-12-14.
+
 ## 2026-12-14: E1.16 Trim CLAUDE.md (PR #17)
 
 - [E1.16][desk] Trim CLAUDE.md (51486 bytes, budget 24000): move detail to its topic doc or the

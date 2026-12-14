@@ -53,49 +53,41 @@ work only; closed steps, Done notes and measurements go to the log.
 Steps that need a decision, material or a test only the owner can provide. Other steps of the
 same item stay startable. `/ship:roadmap-next` reads this list; remove an entry when it is settled.
 
-- **F2.1: driver pin policy for a mixed fleet.** Options: keep `DRIVER_VERSION` 580.95.05 and warn
-  only for drivers not yet verified; move the pin to a newer driver after the verification protocol
-  on both 610 and 620 hosts.
-- **E2.1: pytest as a dev dependency.** A CPU test suite needs it; adding a dependency is the
-  owner's call.
 - **F1.1, F1.2, F3.1: paid GPU measurement runs.** Each needs a bench deploy and Modal credit.
-- **F6.1: MaxFALL crop and MaxCLL percentile policy.** Whether MaxFALL should exclude letterbox
-  bars and whether MaxCLL should use or log the 99.99th percentile alongside raw max.
 - **F7.1: acceptance gate not stated.** Whether to support truly interlaced 50i/60i sources.
-- **F8.1: where the `mkvdovi` Dolby Vision handoff runs.** Options: local post-step in
-  `modal_client.py` (`--dovi`, keeps the Modal image small); or inside the Modal GPU worker after
-  `_mux_matroska` (400+ fps CUDA analysis, no local NVIDIA GPU needed).
-- **E1.2: two contract lines that describe the lint.** `.claude/workflow.md` Testing rules ("`gate`
-  checks syntax and undefined names only") and Notes ("ruff F,E9 and the lock check") miss
-  `PLR0915`, which CI runs since E1.1. Options: add both lines to E1.2's text; leave them.
-  Recommended: add them to E1.2, because E1.2 already edits that file's `gate`.
 
 ## Priorities
 
-Order (2026-11-26, owner): hygiene first. A clean log and an unattended test gate come first, then
-the refactors those tests protect, then measurements and product work, then deferred refinements.
+Order (2026-11-26, owner; reordered 2026-12-14): hygiene first. The driver log and the CPU test
+gate come first, then the TV-series client work they unblock, then the refactors, measurements
+and product work, then deferred refinements.
+
+**Focus (set 2026-12-14):** E2.2, E2.3, E1.2, F2.2, E1.17; the CPU test gate unblocks six steps,
+E1.2 shares E2.3's gate line, F2 is priority 1, and E1.17 checks the merged `rtx_vsr/` split on a
+GPU.
 
 1. **Clean logs on a mixed driver fleet** (F2). Outcome: a worker log on any current Modal host
    shows no warning unless something is really wrong, so step 8 of the verification protocol can
    pass. Gate: F2.3.
 2. **A CPU test gate** (E2). Outcome: the pure helpers that shape every HDR file and every request
    are checked on each PR without a GPU. Gate: E2.3.
-3. **Code size** (E1). Outcome: no Python file over 800 lines and no function over 50 statements
+3. **TV-series client workflow** (F9). Outcome: `modal_client.py` previews 60 s A/B clips, checks
+   whether a 1080p file carries real HD detail, and runs a full season in parallel on Modal. Gate:
+   F9.1, F9.2 and F9.3.
+4. **Code size** (E1). Outcome: no Python file over 800 lines and no function over 50 statements
    without a tracked step, and CLAUDE.md fits its budget. Gate: `size-check.sh --all` clean and the
    E1 evidence steps passed.
-4. **Measurements the docs say are missing** (F1). Outcome: the strength advice and the HDR cost on
+5. **Measurements the docs say are missing** (F1). Outcome: the strength advice and the HDR cost on
    current drivers rest on measured figures. Gate: F1.1 and F1.2 in docs/PERF-HISTORY.md.
-5. **STREAMING quality modes** (F3). Outcome: modes 21 and 23 are either usable with documented
+6. **STREAMING quality modes** (F3). Outcome: modes 21 and 23 are either usable with documented
    behaviour or rejected for a recorded reason. Gate: F3.2, and F3.4 when they are accepted.
-6. **Faster segmented HDR** (F4). Outcome: long HDR jobs run at close to SDR speed. Gate: F4.2.
-7. **Two jobs per container** (F5). Outcome: concurrency above 1 is safe to turn on. Gate: F5.2.
-8. **Deferred refinements** (F6, F7). Outcome: each has a decision. Gate: F6.1 and F7.1 decided.
+7. **Faster segmented HDR** (F4). Outcome: long HDR jobs run at close to SDR speed. Gate: F4.2.
+8. **Two jobs per container** (F5). Outcome: concurrency above 1 is safe to turn on. Gate: F5.2.
 9. **Dolby Vision Profile 8.1 handoff** (F8). Outcome: a TrueHDR MKV job can finish as a lossless
    Dolby Vision Profile 8.1 CM v4.0 MKV via `hdr-analyze` (`mkvdovi --peak-estimator percentile`)
    without a second re-encode. Gate: F8.3.
-10. **TV-series client workflow** (F9). Outcome: `modal_client.py` previews 60 s A/B clips, checks
-    whether a 1080p file carries real HD detail, and runs a full season in parallel on Modal. Gate:
-    F9.1, F9.2 and F9.3.
+10. **Deferred refinements** (F6, F7). Outcome: each has a decision. Gate: F6.3 passed and F7.1
+    decided.
 
 ## Features and measurements
 
@@ -123,12 +115,11 @@ the refactors those tests protect, then measurements and product work, then defe
   610.57.04 and 620.70.06, so every log carries the mismatch WARNING.
 - `modal_app.py:143` (`DRIVER_VERSION`), `modal_app.py:253` (`_warn_on_driver_mismatch`). VSR and
   TrueHDR loaded on both drivers (CLAUDE.md hard constraint 1).
-- [F2.1][owner] Decide the policy: keep the 580 pin and warn only for drivers not yet verified, or
-  move the pin after the verification protocol on both drivers. Gate: the decision recorded in this
-  item.
-- [F2.2][desk] Implement the F2.1 choice in `modal_app.py` (`DRIVER_VERSION`,
-  `_warn_on_driver_mismatch`) and update README.md "Three pins that are easy to break". Gate:
-  `gate`. Needs: F2.1.
+- **Decided 2026-12-14 (owner):** keep the `DRIVER_VERSION` 580.95.05 pin and warn only for host
+  drivers not yet verified (610.57.04 and 620.70.06 are); moving the pin was not taken.
+- [F2.2][desk] Implement the allow-list in `modal_app.py` (`_warn_on_driver_mismatch`: no WARNING
+  for verified host drivers, a WARNING naming the driver for any other) and update README.md "Three
+  pins that are easy to break". Gate: `gate`.
 - [F2.3][owner][modal] Verification protocol steps 3-8 on a bench deploy, on a 610 and on a 620
   host: NGX loads, and the log warns only where the F2.1 policy says. Gate: the protocol passes on
   both drivers. Needs: F2.2.
@@ -146,10 +137,10 @@ the refactors those tests protect, then measurements and product work, then defe
 - [F3.2][owner] Decide whether modes 21 and 23 are accepted, and in which role (`quality` or
   `preprocess`). Gate: the decision recorded in this item. Needs: F3.1.
 - [F3.3][desk][batch] Add the accepted modes to `UPSCALE_QUALITIES` (or `SAME_RES_QUALITIES`) in
-  `modal_app.py` and to README.md "Choosing a quality mode". Gate: `gate`, and
+  `rtx_vsr/config.py` and to README.md "Choosing a quality mode". Gate: `gate`, and
   `.venv/bin/python -c "import modal_app"` with `_normalize_quality` accepting the new names in the
   decided role and rejecting them in the other. Needs: F3.2.
-- [F3.4][desk] Update docs/HDR-AND-CONTAINERS.md "Quality modes and preprocess" to the F3.2 decision. Gate: CLAUDE.md names the modes and
+- [F3.4][desk] Update docs/HDR-AND-CONTAINERS.md "Quality modes and preprocess" to the F3.2 decision. Gate: that section names the modes and
   their role. Needs: F3.3.
 
 ### F4: Segmented HDR encode speed (the `sz` stream scheme)
@@ -160,7 +151,7 @@ the refactors those tests protect, then measurements and product work, then defe
   instead of a host sync and stayed byte-identical there (docs/VIDEO-PIPELINE.md "Traps in the video path"). In
   production the sync is still mandatory.
 - [F4.1][desk] Replace the device-wide `torch.cuda.synchronize()` in `_upscale_video_segmented`
-  (`modal_app.py`) with the `sz` event ordering, treating nvvfx `run()` as legacy-stream work.
+  (`rtx_vsr/video_segmented.py`) with the `sz` event ordering, treating nvvfx `run()` as legacy-stream work.
   Gate: `gate`.
 - [F4.2][owner][modal] Four warm runs byte-identical, exact P010 checksums equal across threads,
   verification protocol steps 4-10 (seams included), and segmented HDR encode fps against the
@@ -172,8 +163,8 @@ the refactors those tests protect, then measurements and product work, then defe
   output still live on the Volume mount, where a `reload()` destroys in-flight jobs (docs/VIDEO-PIPELINE.md
   "Input concurrency blockers").
 - [F5.1][desk] Move each job's input and final output into its local `scratch_dir` in
-  `UpscaleWorker.run()` and the `_upscale_*` methods (`modal_app.py`), and copy only the finished
-  output to the Volume before `commit()`. Gate: `gate`.
+  `UpscaleWorker.run()` (`modal_app.py`) and the `_upscale_*` methods (`rtx_vsr/`), and copy only
+  the finished output to the Volume before `commit()`. Gate: `gate`.
 - [F5.2][owner][modal] Bench deploy with `MODAL_WORKER_CONCURRENCY=2` and
   `MODAL_WORKER_MAX_CONTAINERS=1`: two overlapping jobs both finish with outputs byte-identical to
   serial runs in the same container, and a default (`concurrency=1`) job is byte-identical to the
@@ -181,12 +172,21 @@ the refactors those tests protect, then measurements and product work, then defe
 
 ### F6: Letterbox-aware MaxFALL and robust MaxCLL
 
-- **Status:** Deferred; letterbox bars count in the frame average, so MaxFALL reads about 1.33x low
+- **Status:** Open; letterbox bars count in the frame average, so MaxFALL reads about 1.33x low
   on 2.39:1 sources (docs/HDR-AND-CONTAINERS.md "HDR10 output"). Both `libreelec-CB1` (L5 active area) and `hdr-analyze`
   (7-probe crop) exclude letterbox bars before metering, and `hdr-analyze` measured raw pixel max
   over-reading TrueHDR overshoot pixels (2971-3347 PQ vs ~2771 / ~500 nits at p99.99).
-- [F6.1][owner] Decide whether MaxFALL excludes letterbox bars and whether MaxCLL uses or logs the
-  99.99th percentile alongside raw max. Gate: the decision recorded in this item.
+- **Decided 2026-12-14 (owner):** MaxFALL excludes letterbox bars; MaxCLL keeps the raw max as the
+  signalled value and the log also prints the 99.99th percentile. Signalling p99.99 and leaving it
+  as is were not taken.
+- [F6.2][desk] Exclude letterbox bars from the MaxFALL frame average and log the 99.99th-percentile
+  MaxCLL beside the raw max in the light-level measurement (`rtx_vsr/video_gpu.py`,
+  `rtx_vsr/video_segmented.py`, helpers in `rtx_vsr/hdr.py`), and update docs/HDR-AND-CONTAINERS.md
+  "HDR10 output". Gate: `gate` and unit tests on synthetic frames: a 2.39:1 letterboxed frame gives
+  the active-area average, and overshoot pixels leave the logged p99.99 below the raw max. Needs: E2.2.
+- [F6.3][owner][modal] HDR round-trip on a 2.39:1 clip, single-session and segmented: MaxFALL rises
+  by about 1.33x against the pre-change deploy, MaxCLL is unchanged and the log shows p99.99. Gate:
+  those results in docs/PERF-HISTORY.md. Needs: F6.2.
 
 ### F7: Truly interlaced sources
 
@@ -200,14 +200,12 @@ the refactors those tests protect, then measurements and product work, then defe
   `hdr-analyze` (`mkvdovi --peak-estimator percentile`, CM v4.0 `--look auto`) adds per-scene
   Dolby Vision Profile 8.1 metadata bit-identically with no second re-encode, unlocking native
   Dolby Vision tone mapping on OLED TVs (e.g. LG C9).
-- [F8.1][owner] Decide where `mkvdovi` runs: a local post-step in `modal_client.py` (`--dovi`,
-  keeps the Modal image small) or inside the Modal GPU worker after `_mux_matroska` (400+ fps CUDA
-  analysis, no local NVIDIA GPU needed; pairs with `hdr-analyze` E19.5). Gate: the decision
-  recorded in this item.
-- [F8.2][desk] Implement the F8.1 choice in `modal_client.py` (or `modal_app.py`) passing
+- **Decided 2026-12-14 (owner):** `mkvdovi` runs as a local post-step in `modal_client.py`
+  (`--dovi`, CPU analysis, bit-identical to CUDA); running it in the Modal GPU worker was not taken.
+- [F8.2][desk] Add `--dovi` to `modal_client.py`: run `mkvdovi` on the downloaded MKV, passing
   `--peak-estimator percentile` for TrueHDR MKV outputs and refusing non-HDR/non-MKV combinations
   with a clear error, and document it in `README.md`. Gate: `gate` and unit tests covering the
-  command invocation and rejection paths. Needs: F8.1, E2.2.
+  command invocation and rejection paths. Needs: E2.2.
 - [F8.3][owner][modal] Round-trip on a 1080p SDR clip (`--truehdr --container mkv` + DV handoff):
   verify bit-identical HEVC base layer, valid Profile 8.1 CM v4.0 RPU and playback on the LG OLED
   C9. Gate: verification output recorded in `docs/ROADMAP_LOG.md`. Needs: F8.2.
@@ -242,7 +240,9 @@ the refactors those tests protect, then measurements and product work, then defe
   reads `modal_app.py`'s sources through `inspect`. AGENTS.md is a symlink to CLAUDE.md.
 - [E1.2][desk] Follow the lint in the agent files: `gate` in `.claude/workflow.md` to
   `uvx ruff check --select F,E9,PLR0915 . && uv lock --check`, its `python` size bullet to `function 50 by ruff PLR0915`, and
-  docs/VERIFICATION.md "Verification protocol" step 1 to `uvx ruff check --select F,E9,PLR0915 .`. Gate: the new `gate` green and
+  docs/VERIFICATION.md "Verification protocol" step 1 to `uvx ruff check --select F,E9,PLR0915 .`, and
+  the contract's Testing rules ("`gate` checks syntax and undefined names only") and Notes ("ruff
+  F,E9 and the lock check") to name `PLR0915`. Gate: the new `gate` green and
   `size-check.sh --all` reads the section. Needs: E1.1.
 - [E1.4][desk] Split `scripts/probe_parallel_encode.py` (914 lines, limit 800) into two probes that
   each stay standalone (own image, no shared local module). Gate: `gate`, and each new file's
@@ -288,9 +288,7 @@ the refactors those tests protect, then measurements and product work, then defe
 - Pure helpers that run without a GPU: `hdr10_sei_nals` (`rtx_vsr/hdr.py:194`),
   `insert_sei_before_irap_slice` (`:206`), `patch_cll_sei` (`:248`), `parse_hdr_settings`
   (`:71`), `_normalize_quality` (`rtx_vsr/config.py:203`), `_hevc_level` (`rtx_vsr/codecs.py:60`).
-- [E2.1][owner] Decide whether to add pytest as a dev dependency (`[dependency-groups]` in
-  `pyproject.toml`). When the owner declines, E2.2 and E2.3 leave the roadmap with the decision
-  in the log, and E2 closes. Gate: the decision recorded in this item.
+- **Decided 2026-12-14 (owner):** add pytest as a dev dependency; declining it was not taken.
 - [E2.2][desk][batch] Add `tests/test_helpers.py`: golden MDCV and CLL SEI bytes for the default
   settings, captured from the current `hdr10_sei_nals` output (docs/HDR-AND-CONTAINERS.md "HDR10 output" says they equal
   libx265's), emulation prevention for min luminance 1,
@@ -299,7 +297,6 @@ the refactors those tests protect, then measurements and product work, then defe
   `_normalize_quality` role checks, and `_hevc_level` up to and above 4096x2176. Add pytest to
   `pyproject.toml` and `uv.lock`, and a pytest step to `.github/workflows/ci.yml`. Gate:
   `uv run pytest tests/` green, and each test fails when its helper's output changes by one byte.
-  Needs: E2.1.
 - [E2.3][desk] Add `&& uv run pytest tests/` to `gate` and a `gate-focused` of
   `uv run pytest tests/ -k <pattern>` in `.claude/workflow.md`, and set its testing rules to the
   new suite. Gate: the new `gate` green. Needs: E2.2.
