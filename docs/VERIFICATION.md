@@ -31,7 +31,7 @@ A change is verified only when every applicable step passes:
     - `ffprobe`: `bt2020nc` / `bt2020` / `smpte2084`, `chroma_location=topleft`, `Main 10`, level 153, plus `colr` (`nclx`) box in mp4.
     - `ffprobe -skip_frame nokey -show_frames` lists both "Mastering display metadata" and "Content light level metadata" on **every** keyframe, seams included.
     - Step 6 pixel checks on tone-mapped frames (`zscale=t=linear,tonemap=hable,zscale=p=709:t=709:m=709`).
-    - `HDR10 light levels:` log line present; fps within a few percent of SDR.
+    - `HDR10 light levels:` log line present. Single-session fps within a few percent of SDR; segmented HDR encode measured 14-18% below SDR on 580/610 hosts ([HDR-AND-CONTAINERS.md](HDR-AND-CONTAINERS.md#hdr10-output-truehdr-and-10-bit-sources)), so compare it with that baseline.
     - Also run a 10-bit SDR source and a mixed-size sequence in one container (image, SDR 4K, HDR 4K, SDR 1620p, 10-bit, HDR 4K) to expose error-8 regressions.
 11. **Any change near remux or Matroska (`container=mkv`):** run SDR and HDR, short and >=30 s, plus a source with extra audio, subtitles, chapters, and non-zero `start_time`:
     - `mkvmerge -J`: video colour fields set (plus HDR mastering display and light levels); all source audio and subtitle tracks present.
