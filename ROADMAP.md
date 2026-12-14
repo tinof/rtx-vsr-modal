@@ -163,8 +163,8 @@ GPU.
   output still live on the Volume mount, where a `reload()` destroys in-flight jobs (docs/VIDEO-PIPELINE.md
   "Input concurrency blockers").
 - [F5.1][desk] Move each job's input and final output into its local `scratch_dir` in
-  `UpscaleWorker.run()` and the `_upscale_*` methods (`rtx_vsr/`), and copy only the finished
-  output to the Volume before `commit()`. Gate: `gate`.
+  `UpscaleWorker.run()` (`modal_app.py`) and the `_upscale_*` methods (`rtx_vsr/`), and copy only
+  the finished output to the Volume before `commit()`. Gate: `gate`.
 - [F5.2][owner][modal] Bench deploy with `MODAL_WORKER_CONCURRENCY=2` and
   `MODAL_WORKER_MAX_CONTAINERS=1`: two overlapping jobs both finish with outputs byte-identical to
   serial runs in the same container, and a default (`concurrency=1`) job is byte-identical to the
