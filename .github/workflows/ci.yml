@@ -14,10 +14,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
-      # Syntax errors, undefined names and functions over 50 statements only.
-      # The GPU code cannot run in CI; see "Verification protocol" in CLAUDE.md
-      # for what counts as verified.
+      # Syntax errors, undefined names, functions over 50 statements, and CPU
+      # unit tests for pure helpers. The GPU code cannot run in CI; see
+      # docs/VERIFICATION.md for what counts as verified.
       - name: Ruff
         run: uvx ruff check --select F,E9,PLR0915 .
       - name: Lockfile matches pyproject.toml
         run: uv lock --check
+      - name: Pytest
+        run: uv run --frozen pytest tests/

@@ -18,3 +18,11 @@ Repository = "https://github.com/tinof/rtx-vsr-modal"
 
 [tool.ruff.lint.pylint]
 max-statements = 50
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
