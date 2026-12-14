@@ -233,16 +233,16 @@ the refactors those tests protect, then measurements and product work, then defe
 
 ### E1: Code size
 
-- **Status:** Open; CI lints functions over 50 statements (E1.1), client `run` is split
-  (E1.12), and `modal_app.py` is split into `rtx_vsr/` (E1.3, log). `scripts/probe_parallel_encode.py`
-  (914 lines), 12 marked functions, `CLAUDE.md` (51,486 bytes), and GPU bench verification remain open.
+- **Status:** Open; the lint (E1.1), the client and `modal_app.py` splits (E1.12, E1.3) and the
+  CLAUDE.md trim (E1.16) are done (log). `scripts/probe_parallel_encode.py` (914 lines), 12 marked
+  functions and GPU bench verification remain open.
 - CI selects Ruff `PLR0915` since E1.1; `gate` does not until E1.2. Ruff's CLI `--select` overrides
   any `pyproject.toml` selection, so the command itself must change. A `modal_app.py` split is not a pure
   move: new modules need `add_local_python_source` in both images, and `scripts/probe_truehdr.py`
   reads `modal_app.py`'s sources through `inspect`. AGENTS.md is a symlink to CLAUDE.md.
 - [E1.2][desk] Follow the lint in the agent files: `gate` in `.claude/workflow.md` to
-  `uvx ruff check --select F,E9,PLR0915 . && uv lock --check`, its `python` size bullet to `function 50 by ruff PLR0915`, and CLAUDE.md
-  "Verification protocol" step 1 to `uvx ruff check --select F,E9,PLR0915 .`. Gate: the new `gate` green and
+  `uvx ruff check --select F,E9,PLR0915 . && uv lock --check`, its `python` size bullet to `function 50 by ruff PLR0915`, and
+  docs/VERIFICATION.md "Verification protocol" step 1 to `uvx ruff check --select F,E9,PLR0915 .`. Gate: the new `gate` green and
   `size-check.sh --all` reads the section. Needs: E1.1.
 - [E1.4][desk] Split `scripts/probe_parallel_encode.py` (914 lines, limit 800) into two probes that
   each stay standalone (own image, no shared local module). Gate: `gate`, and each new file's
@@ -270,9 +270,6 @@ the refactors those tests protect, then measurements and product work, then defe
   removed, and a `.venv/bin/python` check that `parse_hdr_settings` returns equal settings and
   raises equal errors on `origin/main` and on the branch for the default, the README.md examples and
   an invalid string. Needs: E1.3.
-- [E1.16][desk] Trim CLAUDE.md (51486 bytes, budget 24000): move detail to its topic doc or the
-  log. Gate: `size-check.sh --all` shows CLAUDE.md within 24,000 bytes, and every hard constraint
-  and the verification protocol are still in CLAUDE.md or behind a link from it.
 - [E1.17][owner][modal] Verification protocol steps 3-11 on a bench deploy of the E1.3 split,
   against a bench deploy of the commit before it on the same host driver: byte-identical outputs.
   Gate: the protocol passes and the sizes match. Needs: E1.3.
