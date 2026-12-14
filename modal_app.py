@@ -142,10 +142,13 @@ app = modal.App(os.getenv("MODAL_APP_NAME", "rtx-media-upscaler"))
 # every GPU type. So we install that one library from the matching driver package.
 # Keep this in sync with the host driver reported by nvidia-smi.
 DRIVER_VERSION = "580.95.05"
-# Host drivers on which the verification protocol (docs/VERIFICATION.md) passed
-# with this image's NGX library; add a driver here only after that protocol
-# passes on it.
-VERIFIED_HOST_DRIVERS = frozenset({DRIVER_VERSION, "610.57.04", "620.70.06"})
+# Host drivers on which the verification protocol (docs/VERIFICATION.md) passed,
+# keyed by the NGX library version they were verified with. A new DRIVER_VERSION
+# starts with no entry: only a host on that same driver is trusted until the
+# protocol passes on another host driver and it is added under the new key.
+VERIFIED_HOST_DRIVERS: dict[str, frozenset[str]] = {
+    "580.95.05": frozenset({"610.57.04", "620.70.06"}),
+}
 DRIVER_RUN_URL = (
     f"https://us.download.nvidia.com/XFree86/Linux-x86_64/{DRIVER_VERSION}"
     f"/NVIDIA-Linux-x86_64-{DRIVER_VERSION}.run"
@@ -266,7 +269,8 @@ def _warn_on_driver_mismatch() -> None:
     host_version = result.stdout.strip().splitlines()[0].strip() if result.stdout.strip() else ""
     if not host_version:
         return
-    if host_version in VERIFIED_HOST_DRIVERS:
+    verified = VERIFIED_HOST_DRIVERS.get(DRIVER_VERSION, frozenset())
+    if host_version == DRIVER_VERSION or host_version in verified:
         print(
             f"host NVIDIA driver {host_version} is verified with "
             f"libnvidia-ngx from {DRIVER_VERSION}."
@@ -277,7 +281,7 @@ def _warn_on_driver_mismatch() -> None:
         f"list; this image bundles libnvidia-ngx from {DRIVER_VERSION}. If "
         f"super-resolution fails with NvVFX_Load error -12, set "
         f'DRIVER_VERSION = "{host_version}" and redeploy; if the verification '
-        f"protocol passes, add it to VERIFIED_HOST_DRIVERS."
+        f'protocol passes, add it under "{DRIVER_VERSION}" in VERIFIED_HOST_DRIVERS.'
     )
 
 

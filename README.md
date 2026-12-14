@@ -490,10 +490,11 @@ So the image installs that one library from the matching NVIDIA driver package.
 The image pins `580.95.05`. On 2026-11-25 Modal's containers ran on `610.57.04` and
 `620.70.06`, none on 580, and VSR and TrueHDR loaded with the 580 library on both. The pin
 stays because containers land on hosts with different drivers and no single value matches all
-of them. Instead, `VERIFIED_HOST_DRIVERS` in `modal_app.py` lists the host drivers on which
-the verification protocol passed with this library. At startup the worker logs the host
-driver from `nvidia-smi`. It prints a `WARNING` only when that driver is not on the list. Add
-a driver to the list only after the protocol in docs/VERIFICATION.md passes on it.
+of them. Instead, `VERIFIED_HOST_DRIVERS` in `modal_app.py` lists, for each bundled library
+version, the host drivers on which the verification protocol passed. At startup the worker
+logs the host driver from `nvidia-smi`. It prints a `WARNING` only when that driver is neither
+the pinned one nor on the list for the pinned library. A new pin starts with an empty list.
+Add a driver only after the protocol in docs/VERIFICATION.md passes on it.
 
 **2. The ffmpeg build (`FFMPEG_URL`).** Each ffmpeg build links an NVIDIA Video Codec SDK with
 a minimum driver version:
