@@ -469,8 +469,9 @@ client ──upload──▶ api (CPU, FastAPI) ──spawn──▶ UpscaleWork
 - **Segmented encode.** Long inputs are split at keyframes and encoded on all four NVENC
   engines at once (see [Speed](#speed)).
 
-Everything is in two files: `modal_app.py` (the web tier and the GPU worker) and
-`modal_client.py` (the local client). `scripts/` holds standalone GPU probes and quality
+`modal_app.py` defines the container images, the web tier, and the GPU worker lifecycle.
+The `rtx_vsr/` package holds the configuration, upscaling, HDR10, codec, and muxing modules.
+`modal_client.py` is the local client. `scripts/` holds standalone GPU probes and quality
 tools; [CLAUDE.md](CLAUDE.md) lists what each one is for.
 
 ## Three pins that are easy to break
