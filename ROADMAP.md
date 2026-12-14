@@ -116,7 +116,8 @@ closed on 2026-12-14.
 - `modal_app.py:143` (`DRIVER_VERSION`), `modal_app.py:253` (`_warn_on_driver_mismatch`). VSR and
   TrueHDR loaded on both drivers (CLAUDE.md hard constraint 1).
 - A 2026-12-14 E1.17 bench container ran on 620.70.10: VSR and TrueHDR loaded, and its outputs were
-  byte-identical to a 620.70.06 container's (log). It is not on the verified list yet.
+  identical to a 620.70.06 container's: PNG and mp4 byte for byte, MKV per stream (log). It is not
+  on the verified list yet.
 - **Decided 2026-12-14 (owner):** keep the `DRIVER_VERSION` 580.95.05 pin and warn only for host
   drivers not yet verified (610.57.04 and 620.70.06 are); moving the pin was not taken.
 - [F2.2][desk] Implement the allow-list in `modal_app.py` (`_warn_on_driver_mismatch`: no WARNING
