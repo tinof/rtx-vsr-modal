@@ -4,6 +4,31 @@ Closed steps and items of [`ROADMAP.md`](../ROADMAP.md), newest first. Each clos
 as `## <date>: <ID> <title> (PR #<n>)`, with its full text and the gate evidence. IDs listed here are
 never reused.
 
+## 2026-12-14: E1.3 Split `modal_app.py` into modules under `rtx_vsr/` (PR #16)
+
+- [E1.3][desk] Split `modal_app.py` (3,326 lines, limit 800) into modules by concern, with
+  `add_local_python_source` for them in `web_image` and the GPU image, and keep
+  `scripts/probe_truehdr.py`'s `inspect` source list working. Gate: `gate`,
+  `.venv/bin/python -c "import modal_app"`, and `git diff --color-moved=dimmed-zebra` showing only
+  moved blocks plus the import and image lines. Needs: E1.1.
+
+- **Evidence:** `uvx ruff check --select F,E9,PLR0915 . && uv lock --check` passed and `size-check.sh --all`
+  is clean for `modal_app.py` (641 lines) and all `rtx_vsr/*.py` modules (max 589 lines in `rtx_vsr/codecs.py`).
+  Local `.venv/bin/python` checks confirmed slim web import isolation (`torch`, `numpy`, `cv2`, `PIL`,
+  `nvvfx`, `PyNvVideoCodec` blocked via `sys.meta_path`), `scripts/probe_truehdr.py` `_helper_source()`
+  producing the identical `ctx["source"]` SHA-256 (`09526ae579a1e3095c450a7dc2c1544ae4c387e64a8c6bd08ad88e54e37df72a`)
+  and passing `exec()`, `UpscaleWorker` mixin registration with disjoint method names and `warm`/`teardown`/`run`
+  partials, exception identity and pickle round-trip across modules, and pure helper behaviour.
+  `git diff --color-moved=dimmed-zebra` shows only moved blocks, imports/`__all__`, mixin class headers,
+  `.add_local_python_source("rtx_vsr")`, and four `UpscaleWorker` -> `type(self)` lines on `_dlpack_patched`.
+- **Review:** Tier 2; Claude Opus 5.5 (`high`) returned LGTM with 3 P2 notes; Codex (`gpt-6.3-astra`, `high`)
+  hit a usage limit until 2:57 PM and was skipped by owner approval.
+- **Resolution:** `modal_app.py` (641 lines) retains `app`, `web_image`/`gpu_image` (with `.add_local_python_source("rtx_vsr")`),
+  image pins, `_warn_on_driver_mismatch`, `UpscaleWorker` lifecycle (`warm`/`teardown`/`run`), `api` (`E1.13`),
+  and re-exports; concern modules live under `rtx_vsr/` (`config.py`, `hdr.py` [`E1.15`], `containers.py`,
+  `codecs.py`, `effects.py`, `video.py` [`E1.10`], `video_gpu.py` [`E1.8`], `video_segmented.py` [`E1.7`]).
+  GPU bench verification (including a bad-HDR HTTP 400 check) stays with `E1.17`.
+
 ## 2026-11-27: E1.12 Split `run` in `modal_client.py` (PR #12)
 
 - [E1.12][desk][batch] Split `run` in `modal_client.py` (76 statements) by phase (argument

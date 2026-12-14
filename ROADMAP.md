@@ -184,9 +184,9 @@ the refactors those tests protect, then measurements and product work, then defe
 
 ### E1: Code size
 
-- **Status:** Open; CI lints functions over 50 statements since E1.1, and E1.12 split the client's
-  `run` (log). `modal_app.py` (3,326 lines) and `scripts/probe_parallel_encode.py` (914) are over 800
-  lines, the 12 functions over 50 statements carry step markers, and CLAUDE.md is 51,486 bytes.
+- **Status:** Open; CI lints functions over 50 statements (E1.1), client `run` is split
+  (E1.12), and `modal_app.py` is split into `rtx_vsr/` (E1.3, log). `scripts/probe_parallel_encode.py`
+  (914 lines), 12 marked functions, `CLAUDE.md` (51,486 bytes), and GPU bench verification remain open.
 - CI selects Ruff `PLR0915` since E1.1; `gate` does not until E1.2. Ruff's CLI `--select` overrides
   any `pyproject.toml` selection, so the command itself must change. A `modal_app.py` split is not a pure
   move: new modules need `add_local_python_source` in both images, and `scripts/probe_truehdr.py`
@@ -195,11 +195,6 @@ the refactors those tests protect, then measurements and product work, then defe
   `uvx ruff check --select F,E9,PLR0915 . && uv lock --check`, its `python` size bullet to `function 50 by ruff PLR0915`, and CLAUDE.md
   "Verification protocol" step 1 to `uvx ruff check --select F,E9,PLR0915 .`. Gate: the new `gate` green and
   `size-check.sh --all` reads the section. Needs: E1.1.
-- [E1.3][desk] Split `modal_app.py` (3,326 lines, limit 800) into modules by concern, with
-  `add_local_python_source` for them in `web_image` and the GPU image, and keep
-  `scripts/probe_truehdr.py`'s `inspect` source list working. Gate: `gate`,
-  `.venv/bin/python -c "import modal_app"`, and `git diff --color-moved=dimmed-zebra` showing only
-  moved blocks plus the import and image lines. Needs: E1.1.
 - [E1.4][desk] Split `scripts/probe_parallel_encode.py` (914 lines, limit 800) into two probes that
   each stay standalone (own image, no shared local module). Gate: `gate`, and each new file's
   `--help` or case list covers every case of the old one. Needs: E1.1.
