@@ -440,8 +440,8 @@ A GPU without NVENC still produces correct output, but encodes on the CPU at rou
 of the speed, so a pricier card buys less throughput. Compare GPUs by cost per frame, not by
 fps or price per second. On the older pipeline the L40S gave 56% of the throughput for 72% of
 the cost. Before you benchmark another GPU, read
-[docs/PERF-HISTORY.md](docs/PERF-HISTORY.md) and the benchmark rules in
-[CLAUDE.md](CLAUDE.md).
+[docs/PERF-HISTORY.md](docs/PERF-HISTORY.md) and the bench-deploy rules in
+[docs/VIDEO-PIPELINE.md](docs/VIDEO-PIPELINE.md) ("Env knobs and bench deploys").
 
 The GPU choice also fixes the torch version. Blackwell is `sm_120` and needs
 `torch==2.13.0`; torch 2.6 fails there with "no kernel image is available".
@@ -472,7 +472,7 @@ client ──upload──▶ api (CPU, FastAPI) ──spawn──▶ UpscaleWork
 `modal_app.py` defines the container images, the web tier, and the GPU worker lifecycle.
 The `rtx_vsr/` package holds the configuration, upscaling, HDR10, codec, and muxing modules.
 `modal_client.py` is the local client. `scripts/` holds standalone GPU probes and quality
-tools; [CLAUDE.md](CLAUDE.md) lists what each one is for.
+tools; [docs/VERIFICATION.md](docs/VERIFICATION.md) lists what each one is for.
 
 ## Three pins that are easy to break
 
@@ -578,7 +578,7 @@ If you benchmark settings or GPUs:
 5. Compute cost per frame, from Modal's current per-second price for the GPU plus the CPU
    and memory you requested.
 
-The full verification protocol for code changes is in [CLAUDE.md](CLAUDE.md).
+The full verification protocol for code changes is in [docs/VERIFICATION.md](docs/VERIFICATION.md).
 
 ## Using this as a template
 

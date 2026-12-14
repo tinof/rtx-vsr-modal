@@ -54,7 +54,7 @@ default
 
 ## Testing rules
 
-- There is no test suite. `gate` checks syntax and undefined names only, and CLAUDE.md says static checks are not evidence that the service works. A change to the GPU path, the web tier or the image is verified only by CLAUDE.md's "Verification protocol" on a bench deploy (`MODAL_APP_NAME=rtx-bench-<x>`), never over production. A reviewer who cannot run it marks a runtime claim NEEDS-HUMAN.
+- There is no test suite. `gate` checks syntax and undefined names only, and CLAUDE.md says static checks are not evidence that the service works. A change to the GPU path, the web tier or the image is verified only by docs/VERIFICATION.md on a bench deploy (`MODAL_APP_NAME=rtx-bench-<x>`), never over production. A reviewer who cannot run it marks a runtime claim NEEDS-HUMAN.
 - `.venv/bin/python -c "import modal_app"` works on this host (modal is a client dependency). It validates decorator arguments only, but pure helpers (`parse_hdr_settings`, `_normalize_quality`, `hdr10_sei_nals`, `insert_sei_before_irap_slice`, `patch_cll_sei`, `_hevc_level`) can be called this way without a GPU.
 - The probes in `scripts/` are standalone by design (own image, no `import modal_app`). Do not make one import the app.
 - Compare GPU output bytes only between runs on the same host driver, ideally in one warm container.
@@ -97,7 +97,7 @@ none
 ## Codex notes
 
 - The reviewer's sandbox cannot run Modal or a GPU. Claims about NVENC, NVDEC, nvvfx or NGX behaviour come from probes on the real hardware (CLAUDE.md), not from SDK documentation.
-- Known false alarms: the `.clone()` after `torch.from_dlpack()`, `torch.cuda.synchronize()` before `Encode()`, holding each P010 surface until the next device-wide sync, the hybrid resize path above 15360 px and `_check_frame_integrity` are all required (CLAUDE.md hard constraints 4 and the video-path traps). Flagging them as dead code or as a slowdown is wrong.
+- Known false alarms: the `.clone()` after `torch.from_dlpack()`, `torch.cuda.synchronize()` before `Encode()`, holding each P010 surface until the next device-wide sync, the hybrid resize path above 15360 px and `_check_frame_integrity` are all required (CLAUDE.md hard constraint 4 and docs/VIDEO-PIPELINE.md "Traps in the video path"). Flagging them as dead code or as a slowdown is wrong.
 - Pins that look stale on purpose: `FFMPEG_URL` (a month-end BtbN build, not `latest`), `DRIVER_VERSION` and `torch==2.13.0` (CLAUDE.md hard constraints 1-3).
 
 ## Reminders
@@ -109,6 +109,6 @@ none
 
 The gate is the CI job (`.github/workflows/ci.yml`): ruff F,E9 and the lock check, run over the whole repo (`.`) so modules that a `modal_app.py` split creates stay linted. Ruff's rule set is passed on the command line because the host's ruff picks up rules from outside the repo when none are given. The GPU code cannot run in CI or on this host, so no `## Gates` entry runs the verification protocol: it costs Modal credit and stays an `owner` step. The repo has no deploy command that meets `## Unattended`'s `deploy` contract, so no step is `live` and batch never deploys. A `modal_app.py` split is not a pure move: new modules need `add_local_python_source` in both images, so there are no `move-steps`.
 
-Hard by this repo's criterion: any change to the video path (`_upscale_video*`, the segmented workers, decoder and encoder setup) or to the web tier (`api`, the job and Volume handoff) in `modal_app.py`. The ordering traps in CLAUDE.md make a plausible-looking change produce corrupt output that passes every static check, and only a paid GPU run shows it. Such steps need a written plan and are never routed to batch.
+Hard by this repo's criterion: any change to the video path (`_upscale_video*`, the segmented workers, decoder and encoder setup) or to the web tier (`api`, the job and Volume handoff), in `modal_app.py` or `rtx_vsr/`. The ordering traps in docs/VIDEO-PIPELINE.md make a plausible-looking change produce corrupt output that passes every static check, and only a paid GPU run shows it. Such steps need a written plan and are never routed to batch.
 
 The owner declined `self-review` on 2026-11-26: every PR, batch ones included, gets `/ship:land`'s cross-family review. `roadmap-memory` is `off` (owner, 2026-11-26): the roadmap is small, so every run ranks afresh.

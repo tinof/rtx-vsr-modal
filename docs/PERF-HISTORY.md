@@ -696,7 +696,7 @@ with identical channel means at every size.
 - **Light levels:** measured MaxCLL 679 nits, against 680 signalled. Measured MaxFALL was
   30-52 nits on these dark drama test clips, against the 300 the StaxRip command signals.
   Full films with bright scenes measure higher, so no single constant fits; the measured
-  values became the default `max_cll` (CLAUDE.md section 6). Letterbox bars count in the frame
+  values became the default `max_cll` (HDR-AND-CONTAINERS.md "HDR10 output"). Letterbox bars count in the frame
   average, so MaxFALL reads slightly low on letterboxed sources (~1.33x for 2.39:1).
 - **10-bit:**
   - `x2bgr10le` decode reads +0.5 codes against the exact rgb24 path; rgb48 reads 1-1.5 low.
