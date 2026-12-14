@@ -62,9 +62,9 @@ Order (2026-11-26, owner; reordered 2026-12-14): hygiene first. The driver log a
 gate come first, then the TV-series client work they unblock, then the refactors, measurements
 and product work, then deferred refinements.
 
-**Focus (set 2026-12-14):** E2.2, E2.3, E1.2, F2.2, E1.17; the CPU test gate unblocks six steps,
-E1.2 shares E2.3's gate line, F2 is priority 1, and E1.17 checks the merged `rtx_vsr/` split on a
-GPU.
+**Focus (set 2026-12-14):** E2.2, E2.3, E1.2, F2.2; the CPU test gate unblocks six steps,
+E1.2 shares E2.3's gate line, and F2 is priority 1. E1.17 (the GPU check of the `rtx_vsr/` split)
+closed on 2026-12-14.
 
 1. **Clean logs on a mixed driver fleet** (F2). Outcome: a worker log on any current Modal host
    shows no warning unless something is really wrong, so step 8 of the verification protocol can
@@ -115,6 +115,9 @@ GPU.
   610.57.04 and 620.70.06, so every log carries the mismatch WARNING.
 - `modal_app.py:143` (`DRIVER_VERSION`), `modal_app.py:253` (`_warn_on_driver_mismatch`). VSR and
   TrueHDR loaded on both drivers (CLAUDE.md hard constraint 1).
+- A 2026-12-14 E1.17 bench container ran on 620.70.10: VSR and TrueHDR loaded, and its outputs were
+  identical to a 620.70.06 container's: PNG and mp4 byte for byte, MKV per stream (log). It is not
+  on the verified list yet.
 - **Decided 2026-12-14 (owner):** keep the `DRIVER_VERSION` 580.95.05 pin and warn only for host
   drivers not yet verified (610.57.04 and 620.70.06 are); moving the pin was not taken.
 - [F2.2][desk] Implement the allow-list in `modal_app.py` (`_warn_on_driver_mismatch`: no WARNING
@@ -233,7 +236,8 @@ GPU.
 
 - **Status:** Open; the lint (E1.1), the client and `modal_app.py` splits (E1.12, E1.3) and the
   CLAUDE.md trim (E1.16) are done (log). `scripts/probe_parallel_encode.py` (914 lines), 12 marked
-  functions and GPU bench verification remain open.
+  functions and the GPU checks after the function splits (E1.18, E1.19) remain
+  open; E1.17 confirmed the `rtx_vsr/` split on a GPU (log).
 - CI selects Ruff `PLR0915` since E1.1; `gate` does not until E1.2. Ruff's CLI `--select` overrides
   any `pyproject.toml` selection, so the command itself must change. A `modal_app.py` split is not a pure
   move: new modules need `add_local_python_source` in both images, and `scripts/probe_truehdr.py`
@@ -270,13 +274,12 @@ GPU.
   removed, and a `.venv/bin/python` check that `parse_hdr_settings` returns equal settings and
   raises equal errors on `origin/main` and on the branch for the default, the README.md examples and
   an invalid string. Needs: E1.3.
-- [E1.17][owner][modal] Verification protocol steps 3-11 on a bench deploy of the E1.3 split,
-  against a bench deploy of the commit before it on the same host driver: byte-identical outputs.
-  Gate: the protocol passes and the sizes match. Needs: E1.3.
 - [E1.18][owner][modal] Verification protocol steps 3-11 on a bench deploy after the function
   splits, through `modal_client.py` for the image and video round-trips, against a bench deploy of
-  the E1.3 commit on the same host driver: byte-identical outputs. Gate: the protocol passes and the
-  sizes match. Needs: E1.7, E1.8, E1.10, E1.12, E1.13, E1.15.
+  the E1.3 commit on the same host driver: byte-identical outputs. Also run the checks E1.17's
+  reduced run left out: the step 5 repeat run, the step 10 mixed-size sequence, an interlace-flagged
+  input and a bad `truehdr` string returning HTTP 400. Gate: the protocol passes and the sizes match.
+  Needs: E1.7, E1.8, E1.10, E1.12, E1.13, E1.15.
 - [E1.19][owner][modal] Run each split probe once on Modal and compare its printed results with a
   run of the pre-split probe in the same window. Gate: equal results per probe, or each difference
   explained by run-to-run noise the probe already reports. Needs: E1.4, E1.5, E1.6, E1.9, E1.11,

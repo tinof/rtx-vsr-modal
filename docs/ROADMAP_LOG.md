@@ -4,6 +4,19 @@ Closed steps and items of [`ROADMAP.md`](../ROADMAP.md), newest first. Each clos
 as `## <date>: <ID> <title> (PR #<n>)`, with its full text and the gate evidence. IDs listed here are
 never reused.
 
+## 2026-12-14: E1.17 GPU check of the `rtx_vsr/` split (PR #20)
+
+- [E1.17][owner][modal] Verification protocol steps 3-11 on a bench deploy of the E1.3 split,
+  against a bench deploy of the commit before it on the same host driver: byte-identical outputs.
+  Gate: the protocol passes and the sizes match. Needs: E1.3.
+
+- **Scope (owner, 2026-12-14):** a reduced run to save credit. A pure move inherits the full protocol already passed by the pre-split code for every path it reproduces byte for byte, so six jobs cover the paths: a PNG, 10 s and 31 s SDR, the same two with `truehdr=on` (the 31 s one as `container=mkv`), and a 10-bit HEVC clip. Dropped: the step 5 repeat run, the step 10 mixed-size sequence, interlaced input and the bad-HDR HTTP 400 check (it needs proxy tokens; E1.15 checked `parse_hdr_settings` on CPU). E1.18 now carries all four, since it runs the full protocol through `modal_client.py`. Jobs went straight to `UpscaleWorker.run` through the Volume, back to back in one warm container per app.
+- **Samples:** cut from a 1080p H.264 WEB-DL episode in the Jellyfin library (AC3 5.1). The MKV sample adds an AAC track, an SRT track, two chapters and a 7 s start offset. Runner and outputs: `/srv/data/rtx-vsr-e117/` on the Oracle host.
+- **Apps:** `rtx-bench-e117-pre` (`c1dbc6e`) and `rtx-bench-e117-split` (`a963d9b`; HEAD had no code change since). Both stopped after the run. Modal billing: $0.30 and $0.26.
+- **Drivers:** the containers landed on 620.70.06 (pre) and 620.70.10 (split), not the same driver. The outputs still matched.
+- **Result:** the PNG and all four mp4 outputs are SHA-256 identical. The MKV has the same size, identical stream hashes for all four tracks (`ffmpeg -f streamhash`), and equal `mkvinfo` apart from the random segment and track UIDs and the mux date that mkvmerge writes into every file.
+- **Protocol checks on the split outputs:** 3840x2160 Main 10 `yuv420p10le`, level 153; `bt709` on all three colour fields for SDR, `bt2020nc`/`smpte2084`/`bt2020` for HDR. Frame counts 252/777/250 match the sources. The MKV keeps both audio tracks, the subtitles and both chapters, and has mastering display and light level data on all 5 keyframes (`HDR10 light levels` logged, MaxCLL 679). Logs show `hevc_nvenc`, `gpu-encoder=yes`, `sessions=4, segments=4` at 72.6 fps encode, `Matroska muxer: mkvmerge v104.0`, and no warning apart from the driver mismatch line. No flat frames; the 512 px centre-crop Laplacian is 0.4-1.5 (source 1.7), and 0.7-1.2 around the segment seams. `/health` without headers returns 401.
+
 ## 2026-12-14: F2.1 Driver pin policy (steering)
 
 - [F2.1][owner] Decide the policy: keep the 580 pin and warn only for drivers not yet verified, or
