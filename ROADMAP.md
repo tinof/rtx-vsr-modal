@@ -111,18 +111,15 @@ closed on 2026-12-14.
 
 ### F2: Host driver pin for a mixed fleet
 
-- **Status:** Open; the image pins `DRIVER_VERSION` 580.95.05 while the 2026-11-25 hosts ran
-  610.57.04 and 620.70.06, so every log carries the mismatch WARNING.
-- `modal_app.py:143` (`DRIVER_VERSION`), `modal_app.py:253` (`_warn_on_driver_mismatch`). VSR and
+- **Status:** Partial; the worker warns only for host drivers not verified with the bundled
+  library (F2.2, log). Open: the bench check of the new log lines on a 610 and a 620 host (F2.3).
+- `modal_app.py:144` (`DRIVER_VERSION`), `modal_app.py:261` (`_warn_on_driver_mismatch`). VSR and
   TrueHDR loaded on both drivers (CLAUDE.md hard constraint 1).
 - A 2026-12-14 E1.17 bench container ran on 620.70.10: VSR and TrueHDR loaded, and its outputs were
   identical to a 620.70.06 container's: PNG and mp4 byte for byte, MKV per stream (log). It is not
   on the verified list yet.
 - **Decided 2026-12-14 (owner):** keep the `DRIVER_VERSION` 580.95.05 pin and warn only for host
   drivers not yet verified (610.57.04 and 620.70.06 are); moving the pin was not taken.
-- [F2.2][desk] Implement the allow-list in `modal_app.py` (`_warn_on_driver_mismatch`: no WARNING
-  for verified host drivers, a WARNING naming the driver for any other) and update README.md "Three
-  pins that are easy to break". Gate: `gate`.
 - [F2.3][owner][modal] Verification protocol steps 3-8 on a bench deploy, on a 610 and on a 620
   host: NGX loads, and the log warns only where the F2.1 policy says. Gate: the protocol passes on
   both drivers. Needs: F2.2.
