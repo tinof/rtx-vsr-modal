@@ -4,6 +4,15 @@ Closed steps and items of [`ROADMAP.md`](../ROADMAP.md), newest first. Each clos
 as `## <date>: <ID> <title> (PR #<n>)`, with its full text and the gate evidence. IDs listed here are
 never reused.
 
+## 2026-12-14: F2.2 Allow-list for verified host drivers (PR #21)
+
+- [F2.2][desk] Implement the allow-list in `modal_app.py` (`_warn_on_driver_mismatch`: no WARNING
+  for verified host drivers, a WARNING naming the driver for any other) and update README.md "Three
+  pins that are easy to break". Gate: `gate`.
+
+- **Resolution:** `VERIFIED_HOST_DRIVERS` in `modal_app.py` maps each bundled NGX library version to its verified host drivers (580.95.05: 610.57.04 and 620.70.06). `_warn_on_driver_mismatch` prints a plain line for the pinned driver or a verified one, and a `WARNING` naming any other driver. A new pin starts with no verified hosts (review finding F1). README "Three pins that are easy to break" explains the list.
+- **Evidence:** `gate` passed on PR #21 (ruff F,E9 and `uv lock --check`; CI green). A CPU check with a stubbed `nvidia-smi`: no WARNING for 580.95.05, 610.57.04 and 620.70.06; a WARNING for 620.70.10; nothing for empty output. With the pin moved to 620.70.10, 610.57.04 and 620.70.06 warn again. The GPU check is F2.3.
+
 ## 2026-12-14: E1.17 GPU check of the `rtx_vsr/` split (PR #20)
 
 - [E1.17][owner][modal] Verification protocol steps 3-11 on a bench deploy of the E1.3 split,

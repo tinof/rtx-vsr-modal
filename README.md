@@ -487,11 +487,14 @@ NvVFX_Load failed: The effect has not been properly initialized (code -12)
 ```
 
 So the image installs that one library from the matching NVIDIA driver package.
-`DRIVER_VERSION` should track the host driver from `nvidia-smi`, and the worker logs a warning
-at startup when they differ. The image pins `580.95.05`. On 2026-11-25 Modal's containers ran
-on `610.57.04` and `620.70.06`, none on 580; VSR and TrueHDR still load with the 580 library,
-so the warning fires at every start. The pin stays because containers land on hosts with
-different drivers and no single value matches all of them.
+The image pins `580.95.05`. On 2026-11-25 Modal's containers ran on `610.57.04` and
+`620.70.06`, none on 580, and VSR and TrueHDR loaded with the 580 library on both. The pin
+stays because containers land on hosts with different drivers and no single value matches all
+of them. Instead, `VERIFIED_HOST_DRIVERS` in `modal_app.py` lists, for each bundled library
+version, the host drivers on which the verification protocol passed. At startup the worker
+logs the host driver from `nvidia-smi`. It prints a `WARNING` only when that driver is neither
+the pinned one nor on the list for the pinned library. A new pin starts with an empty list.
+Add a driver only after the protocol in docs/VERIFICATION.md passes on it.
 
 **2. The ffmpeg build (`FFMPEG_URL`).** Each ffmpeg build links an NVIDIA Video Codec SDK with
 a minimum driver version:
@@ -536,7 +539,7 @@ an error.
 
 | Symptom | Cause and fix |
 |---|---|
-| `NvVFX_Load failed … (code -12)` | The NGX library does not match the host driver. The worker's startup line `WARNING: host NVIDIA driver is …` names the host driver; set `DRIVER_VERSION` to it and redeploy. It is not a GPU-model problem. |
+| `NvVFX_Load failed … (code -12)` | The NGX library does not match the host driver. The worker's startup line (`host NVIDIA driver …`, a `WARNING` when the driver is not verified) names the host driver; set `DRIVER_VERSION` to it and redeploy. It is not a GPU-model problem. |
 | The log says `Selected video encoder: libx264` | NVENC is unavailable: a GPU without NVENC, or an ffmpeg build that needs a newer driver. Output is correct but about ten times slower. |
 | `no kernel image is available for execution on the device` | torch is too old for the GPU. Blackwell needs `torch==2.13.0`. |
 | `401` from every endpoint | Missing or wrong `Modal-Key` / `Modal-Secret` headers. |
