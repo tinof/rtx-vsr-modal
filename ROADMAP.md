@@ -276,8 +276,10 @@ closed on 2026-12-14.
   an invalid string. Needs: E1.3.
 - [E1.18][owner][modal] Verification protocol steps 3-11 on a bench deploy after the function
   splits, through `modal_client.py` for the image and video round-trips, against a bench deploy of
-  the E1.3 commit on the same host driver: byte-identical outputs. Gate: the protocol passes and the
-  sizes match. Needs: E1.7, E1.8, E1.10, E1.12, E1.13, E1.15.
+  the E1.3 commit on the same host driver: byte-identical outputs. Also run the checks E1.17's
+  reduced run left out: the step 5 repeat run, the step 10 mixed-size sequence, an interlace-flagged
+  input and a bad `truehdr` string returning HTTP 400. Gate: the protocol passes and the sizes match.
+  Needs: E1.7, E1.8, E1.10, E1.12, E1.13, E1.15.
 - [E1.19][owner][modal] Run each split probe once on Modal and compare its printed results with a
   run of the pre-split probe in the same window. Gate: equal results per probe, or each difference
   explained by run-to-run noise the probe already reports. Needs: E1.4, E1.5, E1.6, E1.9, E1.11,
