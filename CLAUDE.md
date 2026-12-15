@@ -2,7 +2,7 @@
 
 Modal service (`modal_app.py`, the `rtx_vsr/` package, `modal_client.py`) exposing NVIDIA RTX Video Super Resolution and TrueHDR as an authenticated HTTP job queue. `AGENTS.md` symlinks here.
 
-**API contract (breaking if changed):** ComfyUI-origin resize-type handling, quality mapping, dimension alignment (multiples of 8), and `MAX_PIXELS = 1024 * 1024 * 16` batching are this service's public contract. Call out any change explicitly.
+**API contract (breaking if changed):** ComfyUI-origin resize-type handling, quality mapping, dimension alignment (multiples of 8), and `MAX_PIXELS = 1024 * 1024 * 16` batching are this service's public contract. So are the HTTP endpoints in README "HTTP API" (`/upscale` with `file` or `upload_id`, the `/uploads` parts with `PART_SIZE` in `rtx_vsr/uploads.py`, `/status`, `/result?keep=true`, `DELETE /result`): the stremio-subtitles add-on and its `upscale-dv` Modal app call them. Call out any change explicitly.
 
 ## Reference docs (read on demand)
 
@@ -48,7 +48,7 @@ Use these project-installed tools in Antigravity CLI and Claude Code instead of 
 
 - **CPU web tier vs GPU worker:** `api` is a CPU-only ASGI function (`@modal.concurrent`, slim image); `UpscaleWorker` is `@app.cls()` owning the GPU (no `@modal.concurrent`: let Modal scale containers horizontally and do not add locks to serialize inputs).
 - **Async job queue:** Modal HTTP endpoints time out at **150 s** regardless of `timeout=3600`. `POST` calls `.spawn()` and returns `call_id`; `GET /result/{call_id}` returns 202 while pending.
-- **Volume handoff (critical):** Web tier must **not** mount the Volume (under `@modal.concurrent`, `reload()` fails with "volume busy" or drops concurrent uploads). Use `batch_upload.aio()`, `read_file.aio()`, and `remove_file.aio()`. Only `UpscaleWorker` mounts the Volume and calls `reload()`/`commit()`.
+- **Volume handoff (critical):** Web tier must **not** mount the Volume (under `@modal.concurrent`, `reload()` fails with "volume busy" or drops concurrent uploads). Use `batch_upload.aio()`, `read_file.aio()`, and `remove_file.aio()`. Only `UpscaleWorker` mounts the Volume and calls `reload()`/`commit()`. A parts upload is joined by the CPU function `run_from_upload` through the Volume API, never in the web tier.
 - **Modal SDK rules:** Always use `.aio()` inside async functions. Keep `requires_proxy_auth=True` on any GPU-spending endpoint. Warm CUDA, models, and probes in `@modal.enter()`. Pin container deps in `modal_app.py` (separate from client-only `pyproject.toml`/`requirements.txt`). Never let a fallback degrade silently (`print` a warning naming cause and fix).
 - **Env knobs:** Every `MODAL_*` knob read at import time must also be baked into the image's `.env({...})` block or deploys silently measure defaults.
 

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import modal
 
+from rtx_vsr import web_uploads
 from rtx_vsr.codecs import (
     _SWS_MATRIX,
     _encoder_works,
@@ -76,6 +77,7 @@ from rtx_vsr.hdr import (
     parse_hdr_settings,
     patch_cll_sei,
 )
+from rtx_vsr.uploads import check_complete
 from rtx_vsr.video import _VideoMixin
 from rtx_vsr.video_gpu import _VideoGpuMixin
 from rtx_vsr.video_segmented import _VideoSegmentedMixin
@@ -86,6 +88,7 @@ __all__ = (
     "gpu_image",
     "jobs_volume",
     "UpscaleWorker",
+    "run_from_upload",
     "api",
     "DRIVER_VERSION",
     "VERIFIED_HOST_DRIVERS",
@@ -256,6 +259,10 @@ gpu_image = (
 
 
 jobs_volume = modal.Volume.from_name("rtx-upscaler-jobs", create_if_missing=True)
+# upload_id -> {"call_id", "job_id"} of the job submitted from it. A caller that lost the
+# answer to `POST /upscale` sends it again; the replay returns the same call instead of
+# a second paid GPU run. Shared by the bench apps, which is safe: upload ids are unique.
+submits = modal.Dict.from_name("rtx-upscaler-submits", create_if_missing=True)
 
 
 def _warn_on_driver_mismatch() -> None:
@@ -454,14 +461,15 @@ class UpscaleWorker(_EffectsMixin, _VideoGpuMixin, _VideoSegmentedMixin, _VideoM
                 )
             else:
                 output_name, media_type = self._upscale_image(*args, **effect)
-        except BaseException:
-            # /result cannot clean up after a failure (it only learns the job id from a
-            # successful return), so drop the job's files here before the commit below.
+        except (Exception, modal.exception.InputCancellation):
+            # /result cannot clean up after a failure (it learns the job id only from a
+            # return), so drop the files here; a preemption keeps them for Modal's rerun.
             shutil.rmtree(job_dir, ignore_errors=True)
             raise
+        else:
+            input_path.unlink(missing_ok=True)
         finally:
             shutil.rmtree(scratch_dir, ignore_errors=True)
-            input_path.unlink(missing_ok=True)
             import gc
             import torch
 
@@ -472,6 +480,75 @@ class UpscaleWorker(_EffectsMixin, _VideoGpuMixin, _VideoSegmentedMixin, _VideoM
                 jobs_volume.commit()
 
         return {"job_id": job_id, "output_name": output_name, "media_type": media_type}
+
+
+def _validate_upscale_request(input_name: str, mime_type: str | None, params: dict) -> None:
+    """Raise ValueError for a request the worker would refuse, before any GPU time is spent."""
+    if _normalize_quality(params["quality"]) not in UPSCALE_QUALITIES:
+        raise ValueError(
+            f"quality must be an upscaling mode {sorted(UPSCALE_QUALITIES)}; "
+            f"same-resolution modes belong in `preprocess`."
+        )
+    preprocess = params["preprocess"]
+    if preprocess and _normalize_quality(preprocess) not in SAME_RES_QUALITIES:
+        raise ValueError(
+            f"preprocess must be a same-resolution mode {sorted(SAME_RES_QUALITIES)}."
+        )
+    width, height = params["width"], params["height"]
+    if _normalize_resize_type(params["resize_type"]) == UpscaleType.SCALE_BY:
+        if params["scale"] < 1.0:
+            raise ValueError("Scale must be >= 1.0 when resize_type is scale by multiplier.")
+    else:
+        if width < 1 or height < 1:
+            raise ValueError("Output dimensions must be positive.")
+        if width > MAX_OUTPUT_EDGE or height > MAX_OUTPUT_EDGE:
+            raise ValueError(
+                f"Output dimension exceeds maximum supported edge of {MAX_OUTPUT_EDGE} (got {width}x{height})."
+            )
+    is_video = _is_video(input_name, mime_type)
+    hdr = parse_hdr_settings(params["truehdr"], params["master_display"], params["max_cll"])
+    if hdr is not None and not is_video:
+        raise ValueError("truehdr (HDR10 output) is for video inputs only.")
+    if _normalize_container(params["container"]) != "mp4" and not is_video:
+        raise ValueError("container applies to video inputs only.")
+    _normalize_strength(params["strength"])
+    _normalize_strength(params["preprocess_strength"], "preprocess_strength")
+
+
+def _failure_detail(exc: BaseException) -> tuple[int, str]:
+    """The HTTP status and detail for a failed job: 400 for a bad request, 500 otherwise."""
+    msg = str(exc)
+    if (
+        isinstance(exc, (UpscaleOnlyError, OutputDimensionExceededError, HdrRequestError,
+                         ContainerRequestError))
+        or "HDR10 request:" in msg
+        or "Container request:" in msg
+        or "Unsupported container" in msg
+        or "must be between 0.0 and 1.0" in msg
+        or "Upscaling only" in msg
+        or "Output dimension exceeds" in msg
+        or "Unsupported resize type" in msg
+        or "Output dimensions must be positive" in msg
+        or "Scale must be >= 1.0" in msg
+    ):
+        return 400, msg
+    return 500, f"Upscaling failed: {exc}"
+
+
+# A parts upload is joined here, on a CPU container: a web request may last only 150 s, and
+# the GPU would idle while several GB are copied. The call then waits for the worker, so its
+# call id answers /status and /result exactly as a direct upload's call id does.
+@app.function(image=web_image, timeout=3 * 3600 + 1800)
+async def run_from_upload(upload_id: str, job_id: str, input_name: str, params: dict) -> dict:
+    remote_input = f"/{job_id}/input{Path(input_name).suffix or '.bin'}"
+    # Drop the joined input when the worker dies without cleaning up (killed, timed out,
+    # failed in @modal.enter()); a preemption (KeyboardInterrupt) keeps it for Modal's rerun.
+    try:
+        await web_uploads.assemble_upload(jobs_volume, upload_id, remote_input)
+        return await UpscaleWorker().run.remote.aio(job_id=job_id, input_name=input_name, **params)
+    except (Exception, modal.exception.InputCancellation):
+        await _cleanup_job_dir(job_id)
+        raise
 
 
 # The web tier talks to the Volume through its API, not a mount. With a mount, concurrent
@@ -487,7 +564,7 @@ class UpscaleWorker(_EffectsMixin, _VideoGpuMixin, _VideoSegmentedMixin, _VideoM
 def api():  # noqa: PLR0915 -- E1.13
     from urllib.parse import quote
 
-    from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
+    from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Response, UploadFile
     from fastapi.responses import JSONResponse, StreamingResponse
 
     web_app = FastAPI(
@@ -495,6 +572,7 @@ def api():  # noqa: PLR0915 -- E1.13
         description="Submit an image/video, upscale it on an RTX GPU in Modal, then download the output.",
         version="2.0.0",
     )
+    web_uploads.add_upload_routes(web_app, jobs_volume)
 
     @web_app.get("/health")
     def health() -> dict[str, str]:
@@ -502,7 +580,9 @@ def api():  # noqa: PLR0915 -- E1.13
 
     @web_app.post("/upscale")
     async def upscale(
-        file: UploadFile = File(...),
+        # Exactly one of the two: the file itself, or the id of a finished parts upload.
+        file: UploadFile | None = File(None),
+        upload_id: str = Form(""),
         resize_type: str = Form(UpscaleType.SCALE_BY.value),
         scale: float = Form(2.0),
         width: int = Form(1920),
@@ -526,105 +606,127 @@ def api():  # noqa: PLR0915 -- E1.13
         strength: float = Form(1.0),
         preprocess_strength: float = Form(1.0),
     ):
+        if (file is None) == (not upload_id):
+            raise HTTPException(status_code=400, detail="Send exactly one of file and upload_id.")
+        params = {
+            "resize_type": resize_type, "scale": scale, "width": width, "height": height,
+            "quality": quality, "keep_aspect_ratio": keep_aspect_ratio,
+            "preprocess": preprocess or None, "truehdr": truehdr,
+            "master_display": master_display, "max_cll": max_cll, "container": container,
+            "strength": strength, "preprocess_strength": preprocess_strength,
+        }
+        upload = None
+        if file is None:
+            earlier = await web_uploads.earlier_submit(submits, upload_id)
+            if earlier is not None:
+                return earlier
+            try:
+                upload = await web_uploads.read_upload(jobs_volume, upload_id)
+            except FileNotFoundError:
+                # A racing replay may have submitted it and joined the parts meanwhile.
+                if (earlier := await web_uploads.earlier_submit(submits, upload_id)) is not None:
+                    return earlier
+                raise HTTPException(status_code=404, detail="Unknown upload_id.") from None
+            input_name, mime_type = upload[0]["filename"], None
+        else:
+            input_name, mime_type = file.filename or "upload.bin", file.content_type
         try:
-            if _normalize_quality(quality) not in UPSCALE_QUALITIES:
-                raise ValueError(
-                    f"quality must be an upscaling mode {sorted(UPSCALE_QUALITIES)}; "
-                    f"same-resolution modes belong in `preprocess`."
-                )
-            if preprocess and _normalize_quality(preprocess) not in SAME_RES_QUALITIES:
-                raise ValueError(
-                    f"preprocess must be a same-resolution mode {sorted(SAME_RES_QUALITIES)}."
-                )
-            selected_type = _normalize_resize_type(resize_type)
-            if selected_type == UpscaleType.SCALE_BY:
-                if scale < 1.0:
-                    raise ValueError("Scale must be >= 1.0 when resize_type is scale by multiplier.")
-            else:
-                if width < 1 or height < 1:
-                    raise ValueError("Output dimensions must be positive.")
-                if width > MAX_OUTPUT_EDGE or height > MAX_OUTPUT_EDGE:
-                    raise ValueError(
-                        f"Output dimension exceeds maximum supported edge of {MAX_OUTPUT_EDGE} (got {width}x{height})."
-                    )
-            is_video = _is_video(file.filename or "", file.content_type)
-            if parse_hdr_settings(truehdr, master_display, max_cll) is not None and not is_video:
-                raise ValueError("truehdr (HDR10 output) is for video inputs only.")
-            if _normalize_container(container) != "mp4" and not is_video:
-                raise ValueError("container applies to video inputs only.")
-            _normalize_strength(strength)
-            _normalize_strength(preprocess_strength, "preprocess_strength")
+            _validate_upscale_request(input_name, mime_type, params)
+            if upload is not None:
+                meta, listing = upload
+                check_complete(listing, int(meta["size"]), int(meta["part_size"]))
         except ValueError as exc:
+            if upload is not None and (earlier := await web_uploads.earlier_submit(submits, upload_id)) is not None:
+                return earlier
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        input_name = file.filename or "upload.bin"
         job_id = uuid.uuid4().hex
+        if file is None:
+            answer = await web_uploads.submit_once(
+                submits,
+                upload_id,
+                job_id,
+                lambda: run_from_upload.spawn.aio(
+                    upload_id=upload_id,
+                    job_id=job_id,
+                    input_name=input_name,
+                    params={"mime_type": None, **params},
+                ),
+            )
+            if answer is None:
+                raise HTTPException(status_code=409, detail="This upload is being submitted.")
+            return answer
+
         remote_input = f"/{job_id}/input{Path(input_name).suffix or '.bin'}"
 
         # Starlette has already spooled the multipart body to a local temp file, so this
         # uploads from disk and a multi-GB file never lands in memory. The batch commits
         # on exit; the worker's reload() then sees it.
-        upload = file.file
-        upload.seek(0, os.SEEK_END)
-        if upload.tell() == 0:
+        stream = file.file
+        stream.seek(0, os.SEEK_END)
+        if stream.tell() == 0:
             raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-        upload.seek(0)
+        stream.seek(0)
         async with jobs_volume.batch_upload.aio() as batch:
-            batch.put_file(upload, remote_input)
+            batch.put_file(stream, remote_input)
 
         call = await UpscaleWorker().run.spawn.aio(
-            job_id=job_id,
-            input_name=input_name,
-            mime_type=file.content_type,
-            resize_type=resize_type,
-            scale=scale,
-            width=width,
-            height=height,
-            quality=quality,
-            keep_aspect_ratio=keep_aspect_ratio,
-            preprocess=preprocess or None,
-            truehdr=truehdr,
-            master_display=master_display,
-            max_cll=max_cll,
-            container=container,
-            strength=strength,
-            preprocess_strength=preprocess_strength,
+            job_id=job_id, input_name=input_name, mime_type=mime_type, **params
         )
         return {"call_id": call.object_id, "job_id": job_id}
 
-    @web_app.get("/result/{call_id}")
-    async def result(call_id: str, background_tasks: BackgroundTasks):
+    async def _outcome(call_id: str) -> tuple[str, object]:
+        """("pending", None), ("done", result dict) or ("failed", exception); 404 when expired."""
         function_call = modal.FunctionCall.from_id(call_id)
         try:
-            job = await function_call.get.aio(timeout=0)
+            return "done", await function_call.get.aio(timeout=0)
+        # OutputExpiredError subclasses TimeoutError, so it must be caught first.
         except modal.exception.OutputExpiredError:
             raise HTTPException(status_code=404, detail="Job result has expired.") from None
         except TimeoutError:
-            return JSONResponse(content={"status": "pending"}, status_code=202)
+            return "pending", None
+        # The control plane could not answer: the job itself may be fine, so a poller must
+        # retry rather than read it as failed (and a DELETE must not skip the cleanup).
+        except (modal.exception.ServiceError, modal.exception.ConnectionError) as exc:
+            raise HTTPException(status_code=503, detail=f"Modal did not report the job: {exc}") from None
         except Exception as exc:  # noqa: BLE001
-            msg = str(exc)
-            if (
-                isinstance(exc, (UpscaleOnlyError, OutputDimensionExceededError, HdrRequestError,
-                                 ContainerRequestError))
-                or "HDR10 request:" in msg
-                or "Container request:" in msg
-                or "Unsupported container" in msg
-                or "must be between 0.0 and 1.0" in msg
-                or "Upscaling only" in msg
-                or "Output dimension exceeds" in msg
-                or "Unsupported resize type" in msg
-                or "Output dimensions must be positive" in msg
-                or "Scale must be >= 1.0" in msg
-            ):
-                raise HTTPException(status_code=400, detail=msg) from exc
-            raise HTTPException(status_code=500, detail=f"Upscaling failed: {exc}") from exc
+            return "failed", exc
 
-        output_path = f"/{job['job_id']}/{job['output_name']}"
+    async def _output_size(job: dict) -> int | None:
+        """The stored output's size, None once it was downloaded or cleaned up."""
         try:
-            entries = await jobs_volume.listdir.aio(output_path)
+            entries = await jobs_volume.listdir.aio(f"/{job['job_id']}/{job['output_name']}")
         except (FileNotFoundError, modal.exception.NotFoundError):
             entries = []
-        if not entries:
+        return entries[0].size if entries else None
+
+    @web_app.get("/status/{call_id}")
+    async def status(call_id: str):
+        state, outcome = await _outcome(call_id)
+        body: dict[str, object] = {
+            "status": state, "detail": "", "job_id": None, "output_name": None, "size": None,
+        }
+        if isinstance(outcome, BaseException):
+            # code says which answer /result would give: 400 bad request, 500 failure.
+            body["code"], body["detail"] = _failure_detail(outcome)
+        elif isinstance(outcome, dict):
+            body["job_id"], body["output_name"] = outcome["job_id"], outcome["output_name"]
+            body["size"] = await _output_size(outcome)
+        return body
+
+    @web_app.get("/result/{call_id}")
+    async def result(call_id: str, background_tasks: BackgroundTasks, keep: bool = False):
+        state, job = await _outcome(call_id)
+        if state == "pending":
+            return JSONResponse(content={"status": "pending"}, status_code=202)
+        if isinstance(job, BaseException):
+            code, detail = _failure_detail(job)
+            raise HTTPException(status_code=code, detail=detail) from job
+        assert isinstance(job, dict)
+
+        output_path = f"/{job['job_id']}/{job['output_name']}"
+        size = await _output_size(job)
+        if size is None:
             raise HTTPException(status_code=410, detail="Output already downloaded or cleaned up.")
 
         # read_file prefetches up to cpu_count() 8 MiB blocks ahead of the client (17 on
@@ -635,7 +737,10 @@ def api():  # noqa: PLR0915 -- E1.13
             async for chunk in jobs_volume.read_file.aio(output_path):
                 yield chunk
 
-        background_tasks.add_task(_cleanup_job_dir, job["job_id"])
+        # keep=true leaves the output for another download (a caller that resumes a broken
+        # transfer, or a second app that reads it); DELETE /result removes it then.
+        if not keep:
+            background_tasks.add_task(_cleanup_job_dir, job["job_id"])
         filename = job["output_name"]
         ascii_name = filename.encode("ascii", "replace").decode().replace('"', "_")
         return StreamingResponse(
@@ -643,7 +748,7 @@ def api():  # noqa: PLR0915 -- E1.13
             media_type=job["media_type"],
             headers={
                 # Content-Length lets the client detect a truncated download.
-                "Content-Length": str(entries[0].size),
+                "Content-Length": str(size),
                 "Content-Disposition": (
                     f'attachment; filename="{ascii_name}"; '
                     f"filename*=utf-8''{quote(filename)}"
@@ -651,9 +756,18 @@ def api():  # noqa: PLR0915 -- E1.13
             },
         )
 
+    @web_app.delete("/result/{call_id}", status_code=204)
+    async def delete_result(call_id: str):
+        state, job = await _outcome(call_id)
+        if state == "pending":
+            raise HTTPException(status_code=409, detail="Job is still running.")
+        # A failed job's files were removed when it failed, and a second DELETE finds none.
+        if isinstance(job, dict):
+            await _cleanup_job_dir(job["job_id"])
+        return Response(status_code=204)
+
     return web_app
 
 
 async def _cleanup_job_dir(job_id: str) -> None:
-    with contextlib.suppress(FileNotFoundError):
-        await jobs_volume.remove_file.aio(f"/{job_id}", recursive=True)
+    await web_uploads.remove_if_present(jobs_volume, f"/{job_id}")
