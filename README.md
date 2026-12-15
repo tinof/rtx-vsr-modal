@@ -143,13 +143,21 @@ Local `ffmpeg -c copy` extracts video, audio, and subtitles into a temporary cli
 `--call-id`, or when `ffmpeg` is not on `PATH`.
 
 To upscale a folder or multiple episodes in parallel, pass them to `--input`. Each job submits,
-polls, and downloads its output as soon as it finishes, and re-running on the same folder skips
-already-written `*_upscaled.*` and `*.part` files:
+polls, and downloads its output as soon as it finishes:
 
 ```bash
 python modal_client.py --endpoint "$ENDPOINT" --input ./season1/ \
     --output ./season1_4k/ --scale 2.0 --container mkv --max-parallel 3
 ```
+
+Directory scans read one level in sorted filename order. Supported videos are `.mp4`, `.mov`,
+`.mkv`, `.avi`, `.webm`, `.m4v`, or `video/*` MIME types. Supported images are `.png`, `.jpg`,
+`.jpeg`, `.webp`, `.bmp`, `.tif`, `.tiff`, `.gif`, `.avif`, `.heic`, `.heif`, or `image/*` MIME
+types. Scans skip `*_upscaled.*` and `*.part` files, so outputs written next to sources are not
+re-upscaled. If a job fails, the remaining jobs still finish, and the client exits non-zero after
+printing a summary. The client rejects directories without supported media and `--max-parallel`
+values below `1`. Batch or directory runs reject an existing non-directory `--output` path. Passing
+`--call-id` rejects multiple `--input` paths or a directory.
 
 ## Choosing a quality mode
 
