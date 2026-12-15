@@ -112,8 +112,9 @@ The first job in a fresh container also pays about 10 to 14 s of NGX initializat
 | Option | Default | What it does |
 |---|---|---|
 | `--endpoint` | (required) | The URL `modal deploy` printed. |
-| `--input` | | Local image or video file. Video is recognised by extension (`.mp4`, `.mov`, `.mkv`, `.avi`, `.webm`, `.m4v`) or MIME type. |
-| `--output` | `*_upscaled.<ext>` | Where to save the result. |
+| `--input` | | One or more local files or directories. Directories expand non-recursively in sorted filename order to supported media files, skipping `*_upscaled.*` and `*.part`. |
+| `--output` | `*_upscaled.<ext>` | Output file path, or output directory when passing multiple inputs or a directory. |
+| `--max-parallel` | `2` | Maximum number of concurrent jobs in multi-input or directory batch mode. |
 | `--clip START+DURATION` | off | Slice a local video segment with `ffmpeg -c copy` before uploading (e.g. `00:05:00+20`). Requires local `ffmpeg`. |
 | `--resize-type` | `scale by multiplier` | Or `target dimensions`. |
 | `--scale` | `2.0` | Multiplier for `scale by multiplier`. Must be at least 1.0. |
@@ -140,6 +141,15 @@ Local `ffmpeg -c copy` extracts video, audio, and subtitles into a temporary cli
 `HH:MM:SS` with optional decimals (such as `300+20` or `00:05:00+20`). By default the client saves
 `*_clip_upscaled.<ext>` next to the input file. It rejects `--clip` on image inputs, with
 `--call-id`, or when `ffmpeg` is not on `PATH`.
+
+To upscale a folder or multiple episodes in parallel, pass them to `--input`. Each job submits,
+polls, and downloads its output as soon as it finishes, and re-running on the same folder skips
+already-written `*_upscaled.*` and `*.part` files:
+
+```bash
+python modal_client.py --endpoint "$ENDPOINT" --input ./season1/ \
+    --output ./season1_4k/ --scale 2.0 --container mkv --max-parallel 3
+```
 
 ## Choosing a quality mode
 
