@@ -4,6 +4,16 @@ Closed steps and items of [`ROADMAP.md`](../ROADMAP.md), newest first. Each clos
 as `## <date>: <ID> <title> (PR #<n>)`, with its full text and the gate evidence. IDs listed here are
 never reused.
 
+## 2026-12-15: F9.2 Add multi-input / directory batch mode with --max-parallel to modal_client.py (PR #24)
+
+- [F9.2][desk][batch] Add multi-input / directory batch mode with `--max-parallel` to
+  `modal_client.py`, submitting jobs in parallel via `/upscale` and downloading outputs as each
+  finishes. Gate: `gate` and unit tests against mocked HTTP responses covering parallel submit,
+  polling and partial failure reporting. Needs: E2.2.
+
+- **Resolution:** Extended `--input` (`nargs="+"`) with non-recursive sorted directory expansion skipping `*_upscaled.*` and `*.part` (`_expand_inputs`), added `--max-parallel` (default 2) with `ThreadPoolExecutor` submitting, polling, and saving outputs as each finishes, isolated per-job errors via `ClientError` for partial failure reporting, and added thread-safe output/part path reservation (`_reserve_output_path`) protecting batch sources and colliding basenames (CodeRabbit findings F1–F2, plus F3 test synchronization); updated `README.md` and added 15 tests in `tests/test_client.py`.
+- **Evidence:** `uv run --frozen pytest tests/` passed (150 passed), `uvx ruff check --select F,E9,PLR0915 .` passed, `uv lock --check` passed, and `gate` passed (`1fafe8b`).
+
 ## 2026-12-15: F9.1 Add --clip START+DURATION preview slicing to modal_client.py (PR #23)
 
 - [F9.1][desk][batch] Add `--clip START+DURATION` to `modal_client.py` (local `ffmpeg -c copy`
