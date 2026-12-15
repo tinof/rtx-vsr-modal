@@ -812,8 +812,8 @@ def test_run_batch_downloads_as_each_job_finishes(monkeypatch, tmp_path):
 
     real_download = modal_client._download_or_raise
 
-    def wrapped_download(args, input_path, response, output_dir=None, label=""):
-        out = real_download(args, input_path, response, output_dir=output_dir, label=label)
+    def wrapped_download(args, input_path, response, output_dir=None, label="", **kwargs):
+        out = real_download(args, input_path, response, output_dir=output_dir, label=label, **kwargs)
         with events_lock:
             events.append(f"download:{input_path.stem}")
         return out
@@ -1006,3 +1006,61 @@ def test_run_single_file_dir_uses_output_as_directory(monkeypatch, tmp_path):
 
     modal_client.run()
     assert (out_dir / "ep01_upscaled.mp4").read_bytes() == b"done"
+
+
+def test_run_batch_protects_source_files_from_output_overwrite(monkeypatch, tmp_path):
+    monkeypatch.setenv("MODAL_KEY", "key")
+    monkeypatch.setenv("MODAL_SECRET", "secret")
+    src1 = tmp_path / "a.mp4"
+    src2 = tmp_path / "a_upscaled.mp4"
+    src1.write_bytes(b"source-a")
+    src2.write_bytes(b"source-a-upscaled")
+
+    uploaded: list[tuple[str, bytes]] = []
+
+    def fake_post(url, data, files, headers, timeout):
+        filename, fh, _ = files["file"]
+        uploaded.append((filename, fh.read()))
+        return _mock_response(200, json_data={"call_id": f"fc-{len(uploaded)}"})
+
+    def fake_get(url, headers, timeout, stream):
+        idx = url.rsplit("-", 1)[-1]
+        body = f"out-{idx}".encode()
+        return _mock_response(
+            200,
+            headers={"content-type": "video/mp4", "content-length": str(len(body))},
+            body=body,
+        )
+
+    monkeypatch.setattr(requests, "post", fake_post)
+    monkeypatch.setattr(requests, "get", fake_get)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "modal_client.py",
+            "--endpoint",
+            "https://example.test",
+            "--input",
+            str(src1),
+            str(src2),
+            "--max-parallel",
+            "1",
+            "--poll-interval",
+            "0",
+        ],
+    )
+
+    modal_client.run()
+
+    assert src1.read_bytes() == b"source-a"
+    assert src2.read_bytes() == b"source-a-upscaled"
+    assert uploaded == [("a.mp4", b"source-a"), ("a_upscaled.mp4", b"source-a-upscaled")]
+    assert (tmp_path / "a_upscaled_upscaled.mp4").read_bytes() == b"out-2"
+    alt_outputs = [
+        p
+        for p in tmp_path.glob("a_upscaled*.mp4")
+        if p not in {src2, tmp_path / "a_upscaled_upscaled.mp4"}
+    ]
+    assert len(alt_outputs) == 1
+    assert alt_outputs[0].read_bytes() == b"out-1"

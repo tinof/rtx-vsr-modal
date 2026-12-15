@@ -491,12 +491,44 @@ def _poll(args: argparse.Namespace, endpoint: str, headers: dict[str, str], call
         sys.exit(str(exc))
 
 
+def _reserve_output_path(
+    output_path: Path,
+    reserved_paths: set[Path] | None = None,
+    path_lock: threading.Lock | None = None,
+) -> tuple[Path, Path]:
+    """Return a non-colliding (final_path, part_path) pair without overwriting reserved inputs."""
+    if reserved_paths is None:
+        return output_path, output_path.with_name(output_path.name + ".part")
+
+    def _pick() -> tuple[Path, Path]:
+        candidate = output_path
+        suffix_num = 2
+        while True:
+            part_candidate = candidate.with_name(candidate.name + ".part")
+            if (
+                candidate.resolve() not in reserved_paths
+                and part_candidate.resolve() not in reserved_paths
+            ):
+                return candidate, part_candidate
+            candidate = output_path.with_name(
+                f"{output_path.stem}_{suffix_num}{output_path.suffix}"
+            )
+            suffix_num += 1
+
+    if path_lock is None:
+        return _pick()
+    with path_lock:
+        return _pick()
+
+
 def _download_or_raise(
     args: argparse.Namespace,
     input_path: Path,
     response: requests.Response,
     output_dir: Path | None = None,
     label: str = "",
+    reserved_paths: set[Path] | None = None,
+    path_lock: threading.Lock | None = None,
 ) -> Path:
     """Stream the result to the output path, renaming it into place once complete."""
     default_path = _default_output_path(input_path, response)
@@ -506,11 +538,11 @@ def _download_or_raise(
         output_path = Path(args.output)
     else:
         output_path = default_path
+    output_path, part_path = _reserve_output_path(output_path, reserved_paths, path_lock)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     # The server deletes the output once it has been served, so write to a side file and
     # only rename after the byte count matches. A truncated file never looks complete.
-    part_path = output_path.with_name(output_path.name + ".part")
     written = 0
     with part_path.open("wb") as f:
         for chunk in response.iter_content(chunk_size=1024 * 1024):
@@ -547,6 +579,8 @@ def _run_single_job(
     headers: dict[str, str],
     output_dir: Path | None = None,
     label: str = "",
+    reserved_paths: set[Path] | None = None,
+    path_lock: threading.Lock | None = None,
 ) -> Path:
     if args.call_id:
         call_id = args.call_id
@@ -561,7 +595,15 @@ def _run_single_job(
     try:
         if response.status_code >= 400:
             raise ClientError(_format_http_error(response, "Job"))
-        return _download_or_raise(args, input_path, response, output_dir=output_dir, label=label)
+        return _download_or_raise(
+            args,
+            input_path,
+            response,
+            output_dir=output_dir,
+            label=label,
+            reserved_paths=reserved_paths,
+            path_lock=path_lock,
+        )
     finally:
         response.close()
 
@@ -576,6 +618,8 @@ def _run_batch(
     if output_dir is not None:
         output_dir.mkdir(parents=True, exist_ok=True)
 
+    reserved_paths = {p.resolve() for p in input_paths}
+    path_lock = threading.Lock()
     results: dict[Path, Path | str] = {}
     failures: list[tuple[Path, str]] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.max_parallel) as executor:
@@ -588,6 +632,8 @@ def _run_batch(
                 headers,
                 output_dir=output_dir,
                 label=f"[{path.name}] ",
+                reserved_paths=reserved_paths,
+                path_lock=path_lock,
             ): path
             for path in input_paths
         }
