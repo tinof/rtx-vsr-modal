@@ -462,14 +462,15 @@ class UpscaleWorker(_EffectsMixin, _VideoGpuMixin, _VideoSegmentedMixin, _VideoM
                 )
             else:
                 output_name, media_type = self._upscale_image(*args, **effect)
-        except BaseException:
-            # /result cannot clean up after a failure (it only learns the job id from a
-            # successful return), so drop the job's files here before the commit below.
+        except Exception:
+            # /result cannot clean up after a failure (it learns the job id only from a
+            # return), so drop the files here; a preemption keeps them for Modal's rerun.
             shutil.rmtree(job_dir, ignore_errors=True)
             raise
+        else:
+            input_path.unlink(missing_ok=True)
         finally:
             shutil.rmtree(scratch_dir, ignore_errors=True)
-            input_path.unlink(missing_ok=True)
             import gc
             import torch
 
@@ -541,12 +542,12 @@ def _failure_detail(exc: BaseException) -> tuple[int, str]:
 @app.function(image=web_image, timeout=3 * 3600 + 1800)
 async def run_from_upload(upload_id: str, job_id: str, input_name: str, params: dict) -> dict:
     remote_input = f"/{job_id}/input{Path(input_name).suffix or '.bin'}"
-    # The worker removes its own files when it fails, but not when it is killed, times out
-    # or fails in @modal.enter(); then this cleanup keeps the joined input off the Volume.
+    # Drop the joined input when the worker dies without cleaning up (killed, timed out,
+    # failed in @modal.enter()); a preemption (KeyboardInterrupt) keeps it for Modal's rerun.
     try:
         await web_uploads.assemble_upload(jobs_volume, upload_id, remote_input)
         return await UpscaleWorker().run.remote.aio(job_id=job_id, input_name=input_name, **params)
-    except BaseException:
+    except Exception:
         await _cleanup_job_dir(job_id)
         raise
 

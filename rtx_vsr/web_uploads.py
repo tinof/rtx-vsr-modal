@@ -75,7 +75,14 @@ async def assemble_upload(volume: Any, upload_id: str, remote_input: str) -> int
     web request may. The parts are read through the Volume API onto local disk (Modal's
     per-container disk quota is 512 GiB) and uploaded back as one file.
     """
-    meta, listing = await read_upload(volume, upload_id)
+    try:
+        meta, listing = await read_upload(volume, upload_id)
+    except FileNotFoundError:
+        # A run restarted after preemption: the parts were joined and removed already.
+        entries = await volume.listdir.aio(remote_input)
+        if entries:
+            return int(entries[0].size)
+        raise
     size, part_size = int(meta["size"]), int(meta["part_size"])
     check_complete(listing, size, part_size)
     with tempfile.TemporaryDirectory(prefix="rtx-upload-") as scratch:

@@ -105,7 +105,7 @@ class FakeVolume:
         return [
             SimpleNamespace(path=name.lstrip("/"), size=len(data))
             for name, data in self.files.items()
-            if name.startswith(prefix)
+            if name.startswith(prefix) or name == path
         ]
 
     async def _read_file(self, path):
@@ -223,3 +223,18 @@ def test_remove_if_present_raises_other_invalid_errors():
         asyncio.run(
             web_uploads.remove_if_present(_GoneVolume(modal.exception.InvalidError("bad path")), "/x")
         )
+
+
+def test_assemble_after_a_preemption_reuses_the_joined_input():
+    """Modal reruns a preempted run_from_upload; the parts are gone but the input is there."""
+    data = bytes(range(23))
+    volume = _stored_upload(data, part_size=5)
+    asyncio.run(web_uploads.assemble_upload(volume, UPLOAD_ID, "/job1/input.mkv"))
+    size = asyncio.run(web_uploads.assemble_upload(volume, UPLOAD_ID, "/job1/input.mkv"))
+    assert size == 23
+    assert volume.files["/job1/input.mkv"] == data
+
+
+def test_assemble_without_parts_or_input_still_refuses():
+    with pytest.raises(FileNotFoundError):
+        asyncio.run(web_uploads.assemble_upload(FakeVolume(), UPLOAD_ID, "/job1/input.mkv"))
