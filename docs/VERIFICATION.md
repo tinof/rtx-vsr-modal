@@ -12,7 +12,7 @@ Contents:
 
 A change is verified only when every applicable step passes:
 
-1. **Repo gate:** `uvx ruff check --select F,E9 . && uv lock --check` passes.
+1. **Repo gate:** `uvx ruff check --select F,E9 . && uv lock --check` and the CPU unit tests (`uv run --frozen pytest tests/`) pass.
 2. **Deploy:** `MODAL_APP_NAME=rtx-bench-<x> modal deploy modal_app.py` succeeds (deploy `rtx-media-upscaler` only after the bench verification passes).
 3. **Image round-trip:** returns correctly scaled output.
 4. **Video round-trip:** returns correct dimensions, exact frame count (`ffprobe -count_frames` against source, not memory; 301 on the reference clip), intact audio, and worker log `Selected video encoder: hevc_nvenc` (never `libx264`).

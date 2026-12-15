@@ -4,6 +4,20 @@ Closed steps and items of [`ROADMAP.md`](../ROADMAP.md), newest first. Each clos
 as `## <date>: <ID> <title> (PR #<n>)`, with its full text and the gate evidence. IDs listed here are
 never reused.
 
+## 2026-12-15: E2.2 Add tests/test_helpers.py and CPU pytest CI step (PR #22)
+
+- [E2.2][desk][batch] Add `tests/test_helpers.py`: golden MDCV and CLL SEI bytes for the default
+  settings, captured from the current `hdr10_sei_nals` output (docs/HDR-AND-CONTAINERS.md "HDR10 output" says they equal
+  libx265's), emulation prevention for min luminance 1,
+  `patch_cll_sei` keeping the escaped length (including a MaxCLL that is a multiple of 256),
+  `insert_sei_before_irap_slice` placement, `parse_hdr_settings` defaults and rejections,
+  `_normalize_quality` role checks, and `_hevc_level` up to and above 4096x2176. Add pytest to
+  `pyproject.toml` and `uv.lock`, and a pytest step to `.github/workflows/ci.yml`. Gate:
+  `uv run pytest tests/` green, and each test fails when its helper's output changes by one byte.
+
+- **Resolution:** Added 87 CPU unit tests in `tests/test_helpers.py` asserting hardcoded golden bytes and boundary expectations for `hdr10_sei_nals`, `patch_cll_sei`, `cll_sei_values`, `insert_sei_before_irap_slice`, `parse_hdr_settings`, `_normalize_quality`, and `_hevc_level`. Added `pytest>=9.2.0` to `[dependency-groups] dev` and `pythonpath = ["."]` in `pyproject.toml`/`uv.lock`, added `uv run --frozen pytest tests/` to `.github/workflows/ci.yml`, and updated step 1 of `docs/VERIFICATION.md`.
+- **Evidence:** `uv run --frozen pytest tests/ -v` passed (87 passed in 0.15s); `uvx ruff check --select F,E9,PLR0915 .`, `uv lock --check`, `.venv/bin/python -c "import modal_app"`, and `gate` passed. Tier 2 review (Claude Opus 5.5 high + CodeRabbit CLI substitute for Codex) returned LGTM.
+
 ## 2026-12-14: F2.2 Allow-list for verified host drivers (PR #21)
 
 - [F2.2][desk] Implement the allow-list in `modal_app.py` (`_warn_on_driver_mismatch`: no WARNING

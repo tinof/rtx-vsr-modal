@@ -284,19 +284,12 @@ closed on 2026-12-14.
 
 ### E2: CPU tests for the pure helpers
 
-- **Status:** Open; there is no test suite, and `gate` checks syntax and undefined names only.
+- **Status:** Partial; `tests/test_helpers.py` and the CI pytest step are in place (E2.2, log). Open:
+  wiring pytest into `.claude/workflow.md` `gate` and `gate-focused` (E2.3).
 - Pure helpers that run without a GPU: `hdr10_sei_nals` (`rtx_vsr/hdr.py:194`),
   `insert_sei_before_irap_slice` (`:206`), `patch_cll_sei` (`:248`), `parse_hdr_settings`
   (`:71`), `_normalize_quality` (`rtx_vsr/config.py:203`), `_hevc_level` (`rtx_vsr/codecs.py:60`).
 - **Decided 2026-12-14 (owner):** add pytest as a dev dependency; declining it was not taken.
-- [E2.2][desk][batch] Add `tests/test_helpers.py`: golden MDCV and CLL SEI bytes for the default
-  settings, captured from the current `hdr10_sei_nals` output (docs/HDR-AND-CONTAINERS.md "HDR10 output" says they equal
-  libx265's), emulation prevention for min luminance 1,
-  `patch_cll_sei` keeping the escaped length (including a MaxCLL that is a multiple of 256),
-  `insert_sei_before_irap_slice` placement, `parse_hdr_settings` defaults and rejections,
-  `_normalize_quality` role checks, and `_hevc_level` up to and above 4096x2176. Add pytest to
-  `pyproject.toml` and `uv.lock`, and a pytest step to `.github/workflows/ci.yml`. Gate:
-  `uv run pytest tests/` green, and each test fails when its helper's output changes by one byte.
 - [E2.3][desk] Add `&& uv run pytest tests/` to `gate` and a `gate-focused` of
   `uv run pytest tests/ -k <pattern>` in `.claude/workflow.md`, and set its testing rules to the
   new suite. Gate: the new `gate` green. Needs: E2.2.
