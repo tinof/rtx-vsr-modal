@@ -794,6 +794,7 @@ def test_run_batch_downloads_as_each_job_finishes(monkeypatch, tmp_path):
 
     events: list[str] = []
     events_lock = modal_client.threading.Lock()
+    fast_downloaded = modal_client.threading.Event()
     fast_out = tmp_path / "fast_upscaled.mp4"
 
     def fake_post(url, data, files, headers, timeout):
@@ -804,8 +805,10 @@ def test_run_batch_downloads_as_each_job_finishes(monkeypatch, tmp_path):
         call_id = url.rsplit("/", 1)[-1]
         if call_id == "fc-fast":
             return _mock_response(200, headers={"content-type": "video/mp4", "content-length": "8"}, body=b"fast-out")
-        if not fast_out.exists():
-            return _mock_response(202)
+        if not fast_downloaded.is_set():
+            fast_downloaded.wait(timeout=0.01)
+            if not fast_downloaded.is_set():
+                return _mock_response(202)
         with events_lock:
             events.append("poll200:slow")
         return _mock_response(200, headers={"content-type": "video/mp4", "content-length": "8"}, body=b"slow-out")
@@ -816,13 +819,13 @@ def test_run_batch_downloads_as_each_job_finishes(monkeypatch, tmp_path):
         out = real_download(args, input_path, response, output_dir=output_dir, label=label, **kwargs)
         with events_lock:
             events.append(f"download:{input_path.stem}")
+        if input_path.stem == "fast":
+            fast_downloaded.set()
         return out
 
     monkeypatch.setattr(requests, "post", fake_post)
     monkeypatch.setattr(requests, "get", fake_get)
     monkeypatch.setattr(modal_client, "_download_or_raise", wrapped_download)
-    real_sleep = modal_client.time.sleep
-    monkeypatch.setattr(modal_client.time, "sleep", lambda _: real_sleep(0.005))
     monkeypatch.setattr(
         sys,
         "argv",
@@ -836,7 +839,7 @@ def test_run_batch_downloads_as_each_job_finishes(monkeypatch, tmp_path):
             "--max-parallel",
             "2",
             "--poll-interval",
-            "0.005",
+            "0",
             "--timeout",
             "5",
         ],
