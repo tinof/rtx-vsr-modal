@@ -1,6 +1,7 @@
 import io
 import json
 import sys
+from pathlib import Path
 
 import pytest
 import requests
@@ -207,3 +208,301 @@ def test_download_truncated_keeps_part(tmp_path):
         modal_client._download(args, src, resp)
     assert (tmp_path / "sample_upscaled.mp4.part").read_bytes() == b"short"
     assert not (tmp_path / "sample_upscaled.mp4").exists()
+
+
+@pytest.mark.parametrize(
+    ("spec", "expected"),
+    [
+        ("0+20", ("0", "20")),
+        ("300+20", ("300", "20")),
+        ("12.5+7.25", ("12.5", "7.25")),
+        ("01:30+15.5", ("01:30", "15.5")),
+        ("00:05:00+20", ("00:05:00", "20")),
+        ("00:05:00.250+00:00:20.5", ("00:05:00.250", "00:00:20.5")),
+    ],
+)
+def test_parse_clip_spec_valid(spec, expected):
+    assert modal_client._parse_clip_spec(spec) == expected
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        "",
+        "+",
+        "+20",
+        "10+",
+        "20",
+        "10+20+5",
+        "10+0",
+        "10+0.0",
+        "10+00:00",
+        "10+00:00:00",
+        "10+00:00:00.000",
+        "-5+20",
+        "10+-5",
+        "abc+20",
+        "10+20s",
+        "00:60:00+20",
+        "00:00:60+20",
+        "01:60+20",
+        "1:2:3:4+20",
+        " 10+20",
+        "10 +20",
+        "²+20",
+    ],
+)
+def test_parse_clip_spec_invalid(spec):
+    with pytest.raises(ValueError):
+        modal_client._parse_clip_spec(spec)
+
+
+def test_parse_args_rejects_clip_with_call_id(monkeypatch, tmp_path):
+    video = tmp_path / "sample.mkv"
+    video.write_bytes(b"v")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "modal_client.py",
+            "--endpoint",
+            "https://example.test",
+            "--input",
+            str(video),
+            "--call-id",
+            "fc-123",
+            "--clip",
+            "0+20",
+        ],
+    )
+    with pytest.raises(SystemExit) as exc:
+        modal_client._parse_args()
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("filename", ["still.png", "photo.jpg", "cover.webp", "scan.tif"])
+def test_parse_args_rejects_clip_for_image_inputs(monkeypatch, tmp_path, filename):
+    image = tmp_path / filename
+    image.write_bytes(b"img")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "modal_client.py",
+            "--endpoint",
+            "https://example.test",
+            "--input",
+            str(image),
+            "--clip",
+            "0+20",
+        ],
+    )
+    with pytest.raises(SystemExit) as exc:
+        modal_client._parse_args()
+    assert exc.value.code == 2
+
+
+def test_parse_args_rejects_empty_and_invalid_clip(monkeypatch, tmp_path):
+    video = tmp_path / "sample.mkv"
+    video.write_bytes(b"v")
+    for bad in ("", "10+0", "bad"):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "modal_client.py",
+                "--endpoint",
+                "https://example.test",
+                "--input",
+                str(video),
+                "--clip",
+                bad,
+            ],
+        )
+        with pytest.raises(SystemExit) as exc:
+            modal_client._parse_args()
+        assert exc.value.code == 2
+
+
+def test_extract_clip_ffmpeg_argv(monkeypatch, tmp_path):
+    src = tmp_path / "episode 01.mkv"
+    src.write_bytes(b"v")
+    out_dir = tmp_path / "temp_slice"
+    out_dir.mkdir()
+    captured: list[list[str]] = []
+
+    def fake_run(cmd, capture_output, text, check):
+        captured.append(cmd)
+        assert capture_output is True
+        assert text is True
+        assert check is False
+        return modal_client.subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(modal_client.subprocess, "run", fake_run)
+    clip_path = modal_client._extract_clip(src, "00:05:00+20", out_dir)
+
+    expected_clip = out_dir / "episode 01_clip.mkv"
+    assert clip_path == expected_clip
+    assert captured == [
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-ss",
+            "00:05:00",
+            "-i",
+            str(src),
+            "-t",
+            "20",
+            "-map",
+            "0:v",
+            "-map",
+            "0:a?",
+            "-map",
+            "0:s?",
+            "-c",
+            "copy",
+            str(expected_clip),
+        ]
+    ]
+
+
+def test_extract_clip_missing_ffmpeg(monkeypatch, tmp_path):
+    src = tmp_path / "episode.mkv"
+    src.write_bytes(b"v")
+
+    def missing_run(*args, **kwargs):
+        raise FileNotFoundError("No such file or directory: 'ffmpeg'")
+
+    monkeypatch.setattr(modal_client.subprocess, "run", missing_run)
+    with pytest.raises(SystemExit) as exc:
+        modal_client._extract_clip(src, "0+20", tmp_path)
+    assert "ffmpeg" in str(exc.value).lower()
+
+
+def test_extract_clip_nonzero_exit_includes_stderr(monkeypatch, tmp_path):
+    src = tmp_path / "episode.mkv"
+    src.write_bytes(b"v")
+
+    def fail_run(cmd, **kwargs):
+        return modal_client.subprocess.CompletedProcess(
+            cmd, 1, stdout="", stderr="Invalid data found when processing input\n"
+        )
+
+    monkeypatch.setattr(modal_client.subprocess, "run", fail_run)
+    with pytest.raises(SystemExit) as exc:
+        modal_client._extract_clip(src, "0+20", tmp_path)
+    assert "Invalid data found when processing input" in str(exc.value)
+
+
+def test_run_clip_saves_next_to_original_and_cleans_temp_dir(monkeypatch, tmp_path):
+    monkeypatch.setenv("MODAL_KEY", "key")
+    monkeypatch.setenv("MODAL_SECRET", "secret")
+    source_dir = tmp_path / "season1"
+    source_dir.mkdir()
+    video = source_dir / "ep01.mkv"
+    video.write_bytes(b"full-episode")
+
+    created_temp_dirs: list[Path] = []
+    real_tempdir = modal_client.tempfile.TemporaryDirectory
+
+    def tracking_tempdir(*args, **kwargs):
+        ctx = real_tempdir(*args, **kwargs)
+        created_temp_dirs.append(Path(ctx.name))
+        return ctx
+
+    monkeypatch.setattr(modal_client.tempfile, "TemporaryDirectory", tracking_tempdir)
+
+    def fake_ffmpeg(cmd, **kwargs):
+        clip_target = Path(cmd[-1])
+        clip_target.write_bytes(b"clip-bytes")
+        return modal_client.subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(modal_client.subprocess, "run", fake_ffmpeg)
+
+    uploaded_names: list[str] = []
+
+    def fake_post(url, data, files, headers, timeout):
+        filename, fh, _ = files["file"]
+        uploaded_names.append(filename)
+        assert fh.read() == b"clip-bytes"
+        return _mock_response(200, json_data={"call_id": "fc-clip"})
+
+    monkeypatch.setattr(requests, "post", fake_post)
+    monkeypatch.setattr(
+        requests,
+        "get",
+        lambda *a, **kw: _mock_response(
+            200,
+            headers={
+                "content-disposition": 'attachment; filename="ep01_clip_upscaled.mp4"',
+                "content-length": "12",
+            },
+            body=b"upscaledclip",
+        ),
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "modal_client.py",
+            "--endpoint",
+            "https://example.test",
+            "--input",
+            str(video),
+            "--clip",
+            "00:05:00+20",
+        ],
+    )
+
+    modal_client.run()
+
+    assert uploaded_names == ["ep01_clip.mkv"]
+    assert len(created_temp_dirs) == 1
+    assert not created_temp_dirs[0].exists()
+    expected_out = source_dir / "ep01_clip_upscaled.mp4"
+    assert expected_out.read_bytes() == b"upscaledclip"
+    assert not (created_temp_dirs[0] / "ep01_clip_upscaled.mp4").exists()
+
+
+def test_run_clip_cleans_temp_dir_on_ffmpeg_failure(monkeypatch, tmp_path):
+    monkeypatch.setenv("MODAL_KEY", "key")
+    monkeypatch.setenv("MODAL_SECRET", "secret")
+    video = tmp_path / "ep01.mkv"
+    video.write_bytes(b"full-episode")
+
+    created_temp_dirs: list[Path] = []
+    real_tempdir = modal_client.tempfile.TemporaryDirectory
+
+    def tracking_tempdir(*args, **kwargs):
+        ctx = real_tempdir(*args, **kwargs)
+        created_temp_dirs.append(Path(ctx.name))
+        return ctx
+
+    monkeypatch.setattr(modal_client.tempfile, "TemporaryDirectory", tracking_tempdir)
+
+    def fail_ffmpeg(cmd, **kwargs):
+        return modal_client.subprocess.CompletedProcess(cmd, 1, stdout="", stderr="boom")
+
+    monkeypatch.setattr(modal_client.subprocess, "run", fail_ffmpeg)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "modal_client.py",
+            "--endpoint",
+            "https://example.test",
+            "--input",
+            str(video),
+            "--clip",
+            "0+20",
+        ],
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        modal_client.run()
+    assert "boom" in str(exc.value)
+    assert len(created_temp_dirs) == 1
+    assert not created_temp_dirs[0].exists()
