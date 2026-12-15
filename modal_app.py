@@ -541,12 +541,14 @@ def _failure_detail(exc: BaseException) -> tuple[int, str]:
 @app.function(image=web_image, timeout=3 * 3600 + 1800)
 async def run_from_upload(upload_id: str, job_id: str, input_name: str, params: dict) -> dict:
     remote_input = f"/{job_id}/input{Path(input_name).suffix or '.bin'}"
+    # The worker removes its own files when it fails, but not when it is killed, times out
+    # or fails in @modal.enter(); then this cleanup keeps the joined input off the Volume.
     try:
         await web_uploads.assemble_upload(jobs_volume, upload_id, remote_input)
+        return await UpscaleWorker().run.remote.aio(job_id=job_id, input_name=input_name, **params)
     except BaseException:
         await _cleanup_job_dir(job_id)
         raise
-    return await UpscaleWorker().run.remote.aio(job_id=job_id, input_name=input_name, **params)
 
 
 # The web tier talks to the Volume through its API, not a mount. With a mount, concurrent
@@ -692,6 +694,10 @@ def api():  # noqa: PLR0915 -- E1.13
             raise HTTPException(status_code=404, detail="Job result has expired.") from None
         except TimeoutError:
             return "pending", None
+        # The control plane could not answer: the job itself may be fine, so a poller must
+        # retry rather than read it as failed (and a DELETE must not skip the cleanup).
+        except (modal.exception.ServiceError, modal.exception.ConnectionError) as exc:
+            raise HTTPException(status_code=503, detail=f"Modal did not report the job: {exc}") from None
         except Exception as exc:  # noqa: BLE001
             return "failed", exc
 
