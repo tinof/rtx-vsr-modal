@@ -1,8 +1,11 @@
 import argparse
+import math
 import mimetypes
 import os
 import re
+import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -57,6 +60,108 @@ def _auth_headers() -> dict[str, str]:
     return {"Modal-Key": key, "Modal-Secret": secret}
 
 
+_FLOAT_TIME_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?$")
+_INT_TIME_RE = re.compile(r"^[0-9]+$")
+_IMAGE_EXTENSIONS = {
+    ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".gif", ".avif", ".heic", ".heif",
+}
+
+
+def _parse_timestamp(value: str, label: str) -> float:
+    """Parse a non-negative seconds or MM:SS(.ms) / HH:MM:SS(.ms) timestamp."""
+    if not value or value != value.strip():
+        raise ValueError(f"--clip {label} must not be empty or contain whitespace: {value!r}")
+    parts = value.split(":")
+    if len(parts) == 1:
+        if not _FLOAT_TIME_RE.match(parts[0]):
+            raise ValueError(f"Invalid --clip {label} timestamp: {value!r}")
+        seconds = float(parts[0])
+    elif len(parts) == 2:
+        mins_str, secs_str = parts
+        if not _INT_TIME_RE.match(mins_str) or not _FLOAT_TIME_RE.match(secs_str):
+            raise ValueError(f"Invalid --clip {label} timestamp: {value!r}")
+        secs = float(secs_str)
+        if secs >= 60.0:
+            raise ValueError(f"Invalid --clip {label} timestamp: {value!r}")
+        seconds = int(mins_str) * 60 + secs
+    elif len(parts) == 3:
+        hours_str, mins_str, secs_str = parts
+        if (
+            not _INT_TIME_RE.match(hours_str)
+            or not _INT_TIME_RE.match(mins_str)
+            or not _FLOAT_TIME_RE.match(secs_str)
+        ):
+            raise ValueError(f"Invalid --clip {label} timestamp: {value!r}")
+        mins = int(mins_str)
+        secs = float(secs_str)
+        if mins >= 60 or secs >= 60.0:
+            raise ValueError(f"Invalid --clip {label} timestamp: {value!r}")
+        seconds = int(hours_str) * 3600 + mins * 60 + secs
+    else:
+        raise ValueError(f"Invalid --clip {label} timestamp: {value!r}")
+
+    if not math.isfinite(seconds):
+        raise ValueError(f"Invalid --clip {label} timestamp: {value!r}")
+    return seconds
+
+
+def _parse_clip_spec(spec: str) -> tuple[str, str]:
+    """Validate and split START+DURATION for --clip."""
+    parts = spec.split("+")
+    if len(parts) != 2 or not parts[0] or not parts[1]:
+        raise ValueError(
+            f"Invalid --clip {spec!r}; expected START+DURATION (e.g. 00:05:00+20 or 300+20)."
+        )
+    start, duration = parts
+    _parse_timestamp(start, "start")
+    if _parse_timestamp(duration, "duration") <= 0:
+        raise ValueError(f"--clip duration must be positive, got {duration!r}.")
+    return start, duration
+
+
+def _is_image_input(input_path: Path) -> bool:
+    mime_type = mimetypes.guess_type(str(input_path))[0] or ""
+    return mime_type.startswith("image/") or input_path.suffix.lower() in _IMAGE_EXTENSIONS
+
+
+def _extract_clip(input_path: Path, clip_spec: str, temp_dir: Path) -> Path:
+    """Slice a local video segment with stream copy into temp_dir."""
+    start, duration = _parse_clip_spec(clip_spec)
+    clip_path = temp_dir / f"{input_path.stem}_clip{input_path.suffix}"
+    cmd = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-ss",
+        start,
+        "-i",
+        str(input_path),
+        "-t",
+        duration,
+        "-map",
+        "0:v",
+        "-map",
+        "0:a?",
+        "-map",
+        "0:s?",
+        "-c",
+        "copy",
+        "-abort_on",
+        "empty_output",
+        str(clip_path),
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    except FileNotFoundError:
+        sys.exit("Local ffmpeg is required for --clip but was not found on PATH.")
+    if result.returncode != 0:
+        detail = result.stderr.strip() or f"exit code {result.returncode}"
+        sys.exit(f"ffmpeg failed while creating clip (exit code {result.returncode}): {detail}")
+    return clip_path
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Upscale an image or video with the deployed RTX VSR service and save the result locally.")
     parser.add_argument("--endpoint", required=True, help="Modal endpoint URL, e.g. https://<workspace>--rtx-media-upscaler-api.modal.run")
@@ -66,6 +171,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Resume waiting for an already submitted job instead of uploading again",
     )
     parser.add_argument("--output", help="Optional output path. Defaults to *_upscaled.<ext>")
+    parser.add_argument(
+        "--clip",
+        metavar="START+DURATION",
+        help=(
+            "Slice a local video segment with ffmpeg -c copy before uploading "
+            "(e.g. 00:05:00+20 or 300+20). Requires local ffmpeg."
+        ),
+    )
     parser.add_argument("--resize-type", default="scale by multiplier", choices=["scale by multiplier", "target dimensions"])
     parser.add_argument("--scale", type=float, default=2.0)
     parser.add_argument("--width", type=int, default=1920)
@@ -142,6 +255,15 @@ def _parse_args() -> tuple[argparse.Namespace, Path]:
     if not args.input and not args.call_id:
         parser.error("--input is required unless --call-id resumes an existing job")
     input_path = Path(args.input) if args.input else Path.cwd() / "output"
+    if args.clip is not None:
+        if args.call_id:
+            parser.error("--clip cannot be combined with --call-id")
+        if _is_image_input(input_path):
+            parser.error("--clip applies to video inputs only")
+        try:
+            _parse_clip_spec(args.clip)
+        except ValueError as exc:
+            parser.error(str(exc))
     if args.input and not args.call_id and not input_path.exists():
         raise FileNotFoundError(f"Input file not found: {input_path}")
     return args, input_path
@@ -252,6 +374,10 @@ def run() -> None:
 
     if args.call_id:
         call_id = args.call_id
+    elif args.clip is not None:
+        with tempfile.TemporaryDirectory(prefix="rtx_vsr_clip_") as tmp_dir:
+            clip_path = _extract_clip(input_path, args.clip, Path(tmp_dir))
+            call_id = _submit(args, clip_path, endpoint, headers)
     else:
         call_id = _submit(args, input_path, endpoint, headers)
 

@@ -44,7 +44,8 @@ Working on the code with an AI agent? Point it at [CLAUDE.md](CLAUDE.md) (also l
   default. It is the only Modal GPU with 9th-generation NVENC, and several larger Modal GPUs
   have no video encoder at all (see [Choosing a GPU](#choosing-a-gpu)).
 - Python 3.13 or newer for the local client, plus the `modal` CLI. You do not need a local
-  GPU or a local ffmpeg; everything runs in the Modal containers.
+  GPU. Upscaling and encoding run in the Modal containers. Local `ffmpeg` is only needed when
+  you pass `--clip`.
 - A Modal proxy auth token pair. The endpoint requires one, because every request spends GPU
   money.
 
@@ -113,6 +114,7 @@ The first job in a fresh container also pays about 10 to 14 s of NGX initializat
 | `--endpoint` | (required) | The URL `modal deploy` printed. |
 | `--input` | | Local image or video file. Video is recognised by extension (`.mp4`, `.mov`, `.mkv`, `.avi`, `.webm`, `.m4v`) or MIME type. |
 | `--output` | `*_upscaled.<ext>` | Where to save the result. |
+| `--clip START+DURATION` | off | Slice a local video segment with `ffmpeg -c copy` before uploading (e.g. `00:05:00+20`). Requires local `ffmpeg`. |
 | `--resize-type` | `scale by multiplier` | Or `target dimensions`. |
 | `--scale` | `2.0` | Multiplier for `scale by multiplier`. Must be at least 1.0. |
 | `--width`, `--height` | `1920`, `1080` | Box for `target dimensions`. |
@@ -125,6 +127,19 @@ The first job in a fresh container also pays about 10 to 14 s of NGX initializat
 | `--container` | `mp4` | `mkv` copies the source's audio, subtitles and chapters as they are. |
 | `--call-id` | | Resume waiting for a job that was already submitted. |
 | `--timeout`, `--poll-interval` | 3 h, 5 s | How long and how often to poll. |
+
+Use `--clip START+DURATION` to preview a short segment when tuning `--truehdr` or `--strength`:
+
+```bash
+python modal_client.py --endpoint "$ENDPOINT" --input ./input.mkv \
+    --clip 00:05:00+20 --scale 2.0 --truehdr --strength 0.8
+```
+
+Local `ffmpeg -c copy` extracts video, audio, and subtitles into a temporary clip before upload.
+`START` accepts `0` or greater, and `DURATION` must be positive. Both accept seconds, `MM:SS`, or
+`HH:MM:SS` with optional decimals (such as `300+20` or `00:05:00+20`). By default the client saves
+`*_clip_upscaled.<ext>` next to the input file. It rejects `--clip` on image inputs, with
+`--call-id`, or when `ffmpeg` is not on `PATH`.
 
 ## Choosing a quality mode
 

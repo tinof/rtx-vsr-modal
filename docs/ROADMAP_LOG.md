@@ -4,6 +4,16 @@ Closed steps and items of [`ROADMAP.md`](../ROADMAP.md), newest first. Each clos
 as `## <date>: <ID> <title> (PR #<n>)`, with its full text and the gate evidence. IDs listed here are
 never reused.
 
+## 2026-12-15: F9.1 Add --clip START+DURATION preview slicing to modal_client.py (PR #23)
+
+- [F9.1][desk][batch] Add `--clip START+DURATION` to `modal_client.py` (local `ffmpeg -c copy`
+  slice before upload for ~20 s A/B tuning of `truehdr` peak and `strength` on the TV) and document
+  it in `README.md`. Gate: `gate` and unit tests covering argument parsing and ffmpeg slice args.
+  Needs: E2.2.
+
+- **Resolution:** Added `--clip START+DURATION` to `modal_client.py` (`_parse_timestamp`, `_parse_clip_spec`, `_extract_clip`), running local `ffmpeg -c copy` with `-abort_on empty_output` (CodeRabbit finding F1) into a `TemporaryDirectory`, saving outputs next to the original input, and rejecting `--call-id` or image inputs; updated `README.md` and added 48 tests in `tests/test_client.py`.
+- **Evidence:** `uv run --frozen pytest tests/` passed (135 passed), `uvx ruff check --select F,E9,PLR0915 .` passed, `uv lock --check` passed, and `gate` passed (`cb338d1`).
+
 ## 2026-12-15: E2.2 Add tests/test_helpers.py and CPU pytest CI step (PR #22)
 
 - [E2.2][desk][batch] Add `tests/test_helpers.py`: golden MDCV and CLL SEI bytes for the default
