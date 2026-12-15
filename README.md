@@ -435,6 +435,8 @@ A caller can upload the file in parts and submit the upload id instead of `file`
 4. `POST /upscale` with `upload_id` and the usual form fields, without `file`. It returns 400
    while a part is missing, and otherwise the `call_id` and `job_id` as above. The parts are
    joined into one file and removed before the GPU job starts.
+   Sending the same `upload_id` again returns the first answer's `call_id` and `job_id`
+   instead of starting a second job, so a caller that lost the response can retry safely.
 
 Send exactly one of `file` and `upload_id`; both or neither gives 400.
 

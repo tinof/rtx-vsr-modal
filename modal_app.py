@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import os
 import shutil
@@ -259,6 +260,10 @@ gpu_image = (
 
 
 jobs_volume = modal.Volume.from_name("rtx-upscaler-jobs", create_if_missing=True)
+# upload_id -> {"call_id", "job_id"} of the job submitted from it. A caller that lost the
+# answer to `POST /upscale` sends it again; the replay returns the same call instead of
+# a second paid GPU run. Shared by the bench apps, which is safe: upload ids are unique.
+submits = modal.Dict.from_name("rtx-upscaler-submits", create_if_missing=True)
 
 
 def _warn_on_driver_mismatch() -> None:
@@ -610,6 +615,9 @@ def api():  # noqa: PLR0915 -- E1.13
         }
         upload = None
         if file is None:
+            earlier = await _earlier_submit(upload_id)
+            if earlier is not None:
+                return earlier
             try:
                 upload = await web_uploads.read_upload(jobs_volume, upload_id)
             except FileNotFoundError:
@@ -627,13 +635,21 @@ def api():  # noqa: PLR0915 -- E1.13
 
         job_id = uuid.uuid4().hex
         if file is None:
+            # Reserve the upload first, so two replays racing each other start one job.
+            if not await submits.put.aio(upload_id, {"job_id": job_id}, skip_if_exists=True):
+                earlier = await _earlier_submit(upload_id)
+                if earlier is not None:
+                    return earlier
+                raise HTTPException(status_code=409, detail="This upload is being submitted.")
             call = await run_from_upload.spawn.aio(
                 upload_id=upload_id,
                 job_id=job_id,
                 input_name=input_name,
                 params={"mime_type": None, **params},
             )
-            return {"call_id": call.object_id, "job_id": job_id}
+            answer = {"call_id": call.object_id, "job_id": job_id}
+            await submits.put.aio(upload_id, answer)
+            return answer
 
         remote_input = f"/{job_id}/input{Path(input_name).suffix or '.bin'}"
 
@@ -652,6 +668,19 @@ def api():  # noqa: PLR0915 -- E1.13
             job_id=job_id, input_name=input_name, mime_type=mime_type, **params
         )
         return {"call_id": call.object_id, "job_id": job_id}
+
+    async def _earlier_submit(upload_id: str) -> dict | None:
+        """The call an earlier `POST /upscale` started from this upload, if it got one.
+
+        A reservation without a call id means another request is spawning it right now;
+        wait a moment for it rather than starting a second GPU job.
+        """
+        for _ in range(10):
+            earlier = await submits.get.aio(upload_id)
+            if not earlier or earlier.get("call_id"):
+                return earlier or None
+            await asyncio.sleep(0.5)
+        return None
 
     async def _outcome(call_id: str) -> tuple[str, object]:
         """("pending", None), ("done", result dict) or ("failed", exception); 404 when expired."""
