@@ -102,11 +102,14 @@ class FakeVolume:
 
     async def _listdir(self, path):
         prefix = path.rstrip("/") + "/"
-        return [
+        found = [
             SimpleNamespace(path=name.lstrip("/"), size=len(data))
             for name, data in self.files.items()
             if name.startswith(prefix) or name == path
         ]
+        if not found:  # the Volume API raises for a missing path
+            raise modal.exception.NotFoundError(path)
+        return found
 
     async def _read_file(self, path):
         if path not in self.files:

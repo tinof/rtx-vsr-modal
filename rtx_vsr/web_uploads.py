@@ -81,7 +81,10 @@ async def assemble_upload(volume: Any, upload_id: str, remote_input: str) -> int
         meta, listing = await read_upload(volume, upload_id)
     except FileNotFoundError:
         # A run restarted after preemption: the parts were joined and removed already.
-        entries = await volume.listdir.aio(remote_input)
+        try:
+            entries = await volume.listdir.aio(remote_input)
+        except (FileNotFoundError, modal.exception.NotFoundError):
+            entries = []
         if entries:
             return int(entries[0].size)
         raise
