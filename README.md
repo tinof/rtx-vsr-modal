@@ -437,6 +437,7 @@ A caller can upload the file in parts and submit the upload id instead of `file`
    joined into one file and removed before the GPU job starts.
    Sending the same `upload_id` again returns the first answer's `call_id` and `job_id`
    instead of starting a second job, so a caller that lost the response can retry safely.
+   A replay that arrives while the first submit is still starting the job gets 409; retry it.
 
 Send exactly one of `file` and `upload_id`; both or neither gives 400.
 
@@ -450,6 +451,9 @@ Send exactly one of `file` and `upload_id`; both or neither gives 400.
   transfer can be fetched again.
 - `DELETE /result/{call_id}` deletes a kept output and returns 204, also when it is already
   gone. It returns 409 while the job is still running.
+
+All three return 503 when Modal cannot report the job's state. The job may still be fine,
+so retry the request.
 
 Health check (returns 401 without the headers):
 
