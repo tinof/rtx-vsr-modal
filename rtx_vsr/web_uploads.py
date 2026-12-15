@@ -10,9 +10,11 @@ venv has no FastAPI and `import modal_app` must keep working there.
 # `add_upload_routes`, so a string annotation "Request" cannot be resolved from the
 # module globals, and FastAPI then reads `request` as a required query field (422).
 
+import asyncio
 import json
 import tempfile
 import uuid
+from collections.abc import Awaitable, Callable
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -165,3 +167,46 @@ def add_upload_routes(web_app: Any, volume: Any) -> None:
             "part_size": meta["part_size"],
             "parts": {str(index): size for index, size in sorted(listing.items())},
         }
+
+
+async def earlier_submit(submits: Any, upload_id: str) -> dict | None:
+    """The call an earlier `POST /upscale` started from this upload, if it got one.
+
+    A reservation without a call id means another request is spawning it right now;
+    wait a moment for it rather than starting a second GPU job.
+    """
+    for _ in range(10):
+        earlier = await submits.get.aio(upload_id)
+        if not earlier or earlier.get("call_id"):
+            return earlier or None
+        await asyncio.sleep(0.5)
+    return None
+
+
+async def submit_once(
+    submits: Any, upload_id: str, job_id: str, spawn: Callable[[], Awaitable[Any]]
+) -> dict | None:
+    """Start one job for an upload, however often it is submitted.
+
+    Reserves the upload id in `submits` (a modal.Dict) before spawning, so racing replays
+    start one job, and returns the first answer to every replay. None means another
+    request holds the reservation but has no call id yet (the caller answers 409).
+    """
+    if not await submits.put.aio(upload_id, {"job_id": job_id}, skip_if_exists=True):
+        return await earlier_submit(submits, upload_id)
+    try:
+        call = await spawn()
+    except BaseException:
+        # Nothing started: free the upload so the caller's retry can submit it.
+        await submits.pop.aio(upload_id, None)
+        raise
+    answer = {"call_id": call.object_id, "job_id": job_id}
+    for attempt in range(3):  # a lost answer would leave replays without the call
+        try:
+            await submits.put.aio(upload_id, answer)
+            break
+        except Exception:
+            if attempt == 2:
+                raise
+            await asyncio.sleep(1)
+    return answer

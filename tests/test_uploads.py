@@ -238,3 +238,69 @@ def test_assemble_after_a_preemption_reuses_the_joined_input():
 def test_assemble_without_parts_or_input_still_refuses():
     with pytest.raises(FileNotFoundError):
         asyncio.run(web_uploads.assemble_upload(FakeVolume(), UPLOAD_ID, "/job1/input.mkv"))
+
+
+class FakeDict:
+    """modal.Dict's get/put(skip_if_exists)/pop, kept in a dict."""
+
+    def __init__(self):
+        self.data: dict = {}
+        self.get = _Aio(self._get)
+        self.put = _Aio(self._put)
+        self.pop = _Aio(self._pop)
+
+    async def _get(self, key, default=None):
+        return self.data.get(key, default)
+
+    async def _put(self, key, value, skip_if_exists=False):
+        if skip_if_exists and key in self.data:
+            return False
+        self.data[key] = value
+        return True
+
+    async def _pop(self, key, default=None):
+        return self.data.pop(key, default)
+
+
+def _spawner(log):
+    async def spawn():
+        log.append("spawn")
+        return SimpleNamespace(object_id=f"fc-{len(log)}")
+
+    return spawn
+
+
+def test_submit_once_starts_one_job_and_replays_the_answer():
+    submits, log = FakeDict(), []
+    first = asyncio.run(web_uploads.submit_once(submits, UPLOAD_ID, "job1", _spawner(log)))
+    again = asyncio.run(web_uploads.submit_once(submits, UPLOAD_ID, "job2", _spawner(log)))
+    assert first == {"call_id": "fc-1", "job_id": "job1"}
+    assert again == first
+    assert log == ["spawn"]
+
+
+def test_submit_once_frees_the_upload_when_the_spawn_fails():
+    submits = FakeDict()
+
+    async def broken():
+        raise RuntimeError("spawn refused")
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(web_uploads.submit_once(submits, UPLOAD_ID, "job1", broken))
+    assert UPLOAD_ID not in submits.data
+    log = []
+    answer = asyncio.run(web_uploads.submit_once(submits, UPLOAD_ID, "job2", _spawner(log)))
+    assert answer == {"call_id": "fc-1", "job_id": "job2"} and log == ["spawn"]
+
+
+def test_submit_once_reports_a_reservation_still_spawning(monkeypatch):
+    submits = FakeDict()
+    submits.data[UPLOAD_ID] = {"job_id": "job1"}
+
+    async def no_wait(_seconds):
+        return None
+
+    monkeypatch.setattr(web_uploads.asyncio, "sleep", no_wait)
+    log = []
+    assert asyncio.run(web_uploads.submit_once(submits, UPLOAD_ID, "job2", _spawner(log))) is None
+    assert log == []

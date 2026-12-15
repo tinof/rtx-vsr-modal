@@ -1,4 +1,3 @@
-import asyncio
 import contextlib
 import os
 import shutil
@@ -618,14 +617,14 @@ def api():  # noqa: PLR0915 -- E1.13
         }
         upload = None
         if file is None:
-            earlier = await _earlier_submit(upload_id)
+            earlier = await web_uploads.earlier_submit(submits, upload_id)
             if earlier is not None:
                 return earlier
             try:
                 upload = await web_uploads.read_upload(jobs_volume, upload_id)
             except FileNotFoundError:
                 # A racing replay may have submitted it and joined the parts meanwhile.
-                if (earlier := await _earlier_submit(upload_id)) is not None:
+                if (earlier := await web_uploads.earlier_submit(submits, upload_id)) is not None:
                     return earlier
                 raise HTTPException(status_code=404, detail="Unknown upload_id.") from None
             input_name, mime_type = upload[0]["filename"], None
@@ -637,38 +636,25 @@ def api():  # noqa: PLR0915 -- E1.13
                 meta, listing = upload
                 check_complete(listing, int(meta["size"]), int(meta["part_size"]))
         except ValueError as exc:
-            if upload is not None and (earlier := await _earlier_submit(upload_id)) is not None:
+            if upload is not None and (earlier := await web_uploads.earlier_submit(submits, upload_id)) is not None:
                 return earlier
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         job_id = uuid.uuid4().hex
         if file is None:
-            # Reserve the upload first, so two replays racing each other start one job.
-            if not await submits.put.aio(upload_id, {"job_id": job_id}, skip_if_exists=True):
-                earlier = await _earlier_submit(upload_id)
-                if earlier is not None:
-                    return earlier
-                raise HTTPException(status_code=409, detail="This upload is being submitted.")
-            try:
-                call = await run_from_upload.spawn.aio(
+            answer = await web_uploads.submit_once(
+                submits,
+                upload_id,
+                job_id,
+                lambda: run_from_upload.spawn.aio(
                     upload_id=upload_id,
                     job_id=job_id,
                     input_name=input_name,
                     params={"mime_type": None, **params},
-                )
-            except BaseException:
-                # Nothing started: free the upload so the caller's retry can submit it.
-                await submits.pop.aio(upload_id, None)
-                raise
-            answer = {"call_id": call.object_id, "job_id": job_id}
-            for attempt in range(3):  # a lost answer would leave replays without the call
-                try:
-                    await submits.put.aio(upload_id, answer)
-                    break
-                except Exception:
-                    if attempt == 2:
-                        raise
-                    await asyncio.sleep(1)
+                ),
+            )
+            if answer is None:
+                raise HTTPException(status_code=409, detail="This upload is being submitted.")
             return answer
 
         remote_input = f"/{job_id}/input{Path(input_name).suffix or '.bin'}"
@@ -688,19 +674,6 @@ def api():  # noqa: PLR0915 -- E1.13
             job_id=job_id, input_name=input_name, mime_type=mime_type, **params
         )
         return {"call_id": call.object_id, "job_id": job_id}
-
-    async def _earlier_submit(upload_id: str) -> dict | None:
-        """The call an earlier `POST /upscale` started from this upload, if it got one.
-
-        A reservation without a call id means another request is spawning it right now;
-        wait a moment for it rather than starting a second GPU job.
-        """
-        for _ in range(10):
-            earlier = await submits.get.aio(upload_id)
-            if not earlier or earlier.get("call_id"):
-                return earlier or None
-            await asyncio.sleep(0.5)
-        return None
 
     async def _outcome(call_id: str) -> tuple[str, object]:
         """("pending", None), ("done", result dict) or ("failed", exception); 404 when expired."""
