@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import modal
 import pytest
 
 from rtx_vsr import uploads, web_uploads
@@ -176,3 +177,49 @@ def test_assemble_refuses_an_incomplete_upload_and_keeps_it():
         asyncio.run(web_uploads.assemble_upload(volume, UPLOAD_ID, "/job1/input.mkv"))
     assert "/job1/input.mkv" not in volume.files
     assert part_path(UPLOAD_ID, 0) in volume.files
+
+
+def test_web_uploads_keeps_route_annotations_evaluated():
+    """`put_part(request: Request)` needs a real class, not the string "Request".
+
+    FastAPI is imported inside `add_upload_routes`, so postponed annotations would turn
+    `request` into a required query field and every part PUT would answer 422 (bench
+    2026-12-15). The CPU test venv has no FastAPI, so check the module flag instead.
+    """
+    from rtx_vsr import web_uploads
+
+    assert not hasattr(web_uploads, "annotations")
+
+
+class _GoneVolume:
+    def __init__(self, exc):
+        self.exc = exc
+
+        class _Remove:
+            async def aio(_self, path, recursive=False):
+                raise self.exc
+
+        self.remove_file = _Remove()
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        FileNotFoundError("/x"),
+        modal.exception.NotFoundError("gone"),
+        modal.exception.InvalidError("No such file or directory."),
+    ],
+)
+def test_remove_if_present_treats_a_missing_path_as_done(exc):
+    from rtx_vsr import web_uploads
+
+    asyncio.run(web_uploads.remove_if_present(_GoneVolume(exc), "/x"))
+
+
+def test_remove_if_present_raises_other_invalid_errors():
+    from rtx_vsr import web_uploads
+
+    with pytest.raises(modal.exception.InvalidError):
+        asyncio.run(
+            web_uploads.remove_if_present(_GoneVolume(modal.exception.InvalidError("bad path")), "/x")
+        )

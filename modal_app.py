@@ -744,5 +744,4 @@ def api():  # noqa: PLR0915 -- E1.13
 
 
 async def _cleanup_job_dir(job_id: str) -> None:
-    with contextlib.suppress(FileNotFoundError):
-        await jobs_volume.remove_file.aio(f"/{job_id}", recursive=True)
+    await web_uploads.remove_if_present(jobs_volume, f"/{job_id}")

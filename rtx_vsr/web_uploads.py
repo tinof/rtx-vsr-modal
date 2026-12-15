@@ -6,9 +6,10 @@ of the web tier it talks to the jobs Volume through its API and never mounts it 
 venv has no FastAPI and `import modal_app` must keep working there.
 """
 
-from __future__ import annotations
+# No `from __future__ import annotations`: the routes import FastAPI inside
+# `add_upload_routes`, so a string annotation "Request" cannot be resolved from the
+# module globals, and FastAPI then reads `request` as a required query field (422).
 
-import contextlib
 import json
 import tempfile
 import uuid
@@ -30,6 +31,21 @@ from rtx_vsr.uploads import (
     upload_dir,
     valid_upload_id,
 )
+
+
+async def remove_if_present(volume: Any, path: str) -> None:
+    """Remove a Volume path; a path that is already gone is not an error.
+
+    The Volume API reports a missing path as `InvalidError: No such file or directory.`
+    (seen on the bench 2026-12-15), not as `NotFoundError` or `FileNotFoundError`.
+    """
+    try:
+        await volume.remove_file.aio(path, recursive=True)
+    except (FileNotFoundError, modal.exception.NotFoundError):
+        return
+    except modal.exception.InvalidError as exc:
+        if "no such file" not in str(exc).lower():
+            raise
 
 
 async def read_upload(volume: Any, upload_id: str) -> tuple[dict, dict[int, int]]:
@@ -73,8 +89,7 @@ async def assemble_upload(volume: Any, upload_id: str, remote_input: str) -> int
             raise RuntimeError(f"Upload {upload_id} joined to {written} bytes, expected {size}.")
         async with volume.batch_upload.aio() as batch:
             batch.put_file(local, remote_input)
-    with contextlib.suppress(FileNotFoundError):
-        await volume.remove_file.aio(upload_dir(upload_id), recursive=True)
+    await remove_if_present(volume, upload_dir(upload_id))
     return size
 
 
