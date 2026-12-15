@@ -212,12 +212,8 @@ closed on 2026-12-14.
 
 ### F9: Season batching, clip preview and source pre-flight
 
-- **Status:** Partial; `--clip START+DURATION` local ffmpeg slice preview is done (log). Open:
-  multi-input batch mode (F9.2) and source pre-flight check (F9.3).
-- [F9.2][desk][batch] Add multi-input / directory batch mode with `--max-parallel` to
-  `modal_client.py`, submitting jobs in parallel via `/upscale` and downloading outputs as each
-  finishes. Gate: `gate` and unit tests against mocked HTTP responses covering parallel submit,
-  polling and partial failure reporting. Needs: E2.2.
+- **Status:** Partial; `--clip` preview (F9.1) and parallel multi-input/directory batch mode
+  (F9.2) are done (log). Open: `--check-source` pre-flight check (F9.3).
 - [F9.3][desk][batch] Add `--check-source` pre-flight to `modal_client.py` running the 540p
   downscale/upscale detail check (docs/HDR-AND-CONTAINERS.md "Quality modes and preprocess") and warning when a 1080p file carries little
   real HD detail or is interlaced. Gate: `gate` and unit tests on synthetic sharp vs. pre-upscaled
