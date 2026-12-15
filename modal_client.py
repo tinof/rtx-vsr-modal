@@ -148,6 +148,8 @@ def _extract_clip(input_path: Path, clip_spec: str, temp_dir: Path) -> Path:
         "0:s?",
         "-c",
         "copy",
+        "-abort_on",
+        "empty_output",
         str(clip_path),
     ]
     try:

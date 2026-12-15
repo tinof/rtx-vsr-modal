@@ -364,6 +364,8 @@ def test_extract_clip_ffmpeg_argv(monkeypatch, tmp_path):
             "0:s?",
             "-c",
             "copy",
+            "-abort_on",
+            "empty_output",
             str(expected_clip),
         ]
     ]
@@ -395,6 +397,30 @@ def test_extract_clip_nonzero_exit_includes_stderr(monkeypatch, tmp_path):
     with pytest.raises(SystemExit) as exc:
         modal_client._extract_clip(src, "0+20", tmp_path)
     assert "Invalid data found when processing input" in str(exc.value)
+
+
+def test_extract_clip_aborts_on_empty_output(monkeypatch, tmp_path):
+    src = tmp_path / "episode.mkv"
+    src.write_bytes(b"v")
+
+    def empty_output_run(cmd, **kwargs):
+        has_abort = any(
+            cmd[i : i + 2] == ["-abort_on", "empty_output"] for i in range(len(cmd) - 1)
+        )
+        if has_abort:
+            return modal_client.subprocess.CompletedProcess(
+                cmd,
+                234,
+                stdout="",
+                stderr="[out#0/matroska] Output file is empty, nothing was encoded\n",
+            )
+        Path(cmd[-1]).write_bytes(b"header-only")
+        return modal_client.subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(modal_client.subprocess, "run", empty_output_run)
+    with pytest.raises(SystemExit) as exc:
+        modal_client._extract_clip(src, "99999+20", tmp_path)
+    assert "empty" in str(exc.value).lower()
 
 
 def test_run_clip_saves_next_to_original_and_cleans_temp_dir(monkeypatch, tmp_path):
