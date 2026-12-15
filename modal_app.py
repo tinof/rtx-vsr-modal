@@ -461,7 +461,7 @@ class UpscaleWorker(_EffectsMixin, _VideoGpuMixin, _VideoSegmentedMixin, _VideoM
                 )
             else:
                 output_name, media_type = self._upscale_image(*args, **effect)
-        except Exception:
+        except (Exception, modal.exception.InputCancellation):
             # /result cannot clean up after a failure (it learns the job id only from a
             # return), so drop the files here; a preemption keeps them for Modal's rerun.
             shutil.rmtree(job_dir, ignore_errors=True)
@@ -546,7 +546,7 @@ async def run_from_upload(upload_id: str, job_id: str, input_name: str, params: 
     try:
         await web_uploads.assemble_upload(jobs_volume, upload_id, remote_input)
         return await UpscaleWorker().run.remote.aio(job_id=job_id, input_name=input_name, **params)
-    except Exception:
+    except (Exception, modal.exception.InputCancellation):
         await _cleanup_job_dir(job_id)
         raise
 
