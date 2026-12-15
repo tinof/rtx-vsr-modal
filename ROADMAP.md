@@ -212,12 +212,8 @@ closed on 2026-12-14.
 
 ### F9: Season batching, clip preview and source pre-flight
 
-- **Status:** Open (2026-12-14 research); `modal_client.py` currently submits one file at a time
-  and blocks until download, with no built-in clip preview or source detail check.
-- [F9.1][desk][batch] Add `--clip START+DURATION` to `modal_client.py` (local `ffmpeg -c copy`
-  slice before upload for ~20 s A/B tuning of `truehdr` peak and `strength` on the TV) and document
-  it in `README.md`. Gate: `gate` and unit tests covering argument parsing and ffmpeg slice args.
-  Needs: E2.2.
+- **Status:** Partial; `--clip START+DURATION` local ffmpeg slice preview is done (log). Open:
+  multi-input batch mode (F9.2) and source pre-flight check (F9.3).
 - [F9.2][desk][batch] Add multi-input / directory batch mode with `--max-parallel` to
   `modal_client.py`, submitting jobs in parallel via `/upscale` and downloading outputs as each
   finishes. Gate: `gate` and unit tests against mocked HTTP responses covering parallel submit,
