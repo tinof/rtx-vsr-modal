@@ -623,6 +623,9 @@ def api():  # noqa: PLR0915 -- E1.13
             try:
                 upload = await web_uploads.read_upload(jobs_volume, upload_id)
             except FileNotFoundError:
+                # A racing replay may have submitted it and joined the parts meanwhile.
+                if (earlier := await _earlier_submit(upload_id)) is not None:
+                    return earlier
                 raise HTTPException(status_code=404, detail="Unknown upload_id.") from None
             input_name, mime_type = upload[0]["filename"], None
         else:
@@ -633,6 +636,8 @@ def api():  # noqa: PLR0915 -- E1.13
                 meta, listing = upload
                 check_complete(listing, int(meta["size"]), int(meta["part_size"]))
         except ValueError as exc:
+            if upload is not None and (earlier := await _earlier_submit(upload_id)) is not None:
+                return earlier
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         job_id = uuid.uuid4().hex
