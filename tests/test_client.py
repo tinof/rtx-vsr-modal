@@ -1064,3 +1064,73 @@ def test_run_batch_protects_source_files_from_output_overwrite(monkeypatch, tmp_
     ]
     assert len(alt_outputs) == 1
     assert alt_outputs[0].read_bytes() == b"out-1"
+
+
+def test_run_batch_allocates_distinct_output_paths_on_collision(monkeypatch, tmp_path):
+    monkeypatch.setenv("MODAL_KEY", "key")
+    monkeypatch.setenv("MODAL_SECRET", "secret")
+    dir_a = tmp_path / "a"
+    dir_b = tmp_path / "b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    ep_a = dir_a / "ep01.mkv"
+    ep_b = dir_b / "ep01.mkv"
+    ep_a.write_bytes(b"src-a")
+    ep_b.write_bytes(b"src-b")
+    out_dir = tmp_path / "out"
+
+    seen_part_names: list[str] = []
+    part_lock = modal_client.threading.Lock()
+    real_open = Path.open
+
+    def tracking_open(self, mode="r", *args, **kwargs):
+        if self.name.endswith(".part") and "w" in mode:
+            with part_lock:
+                seen_part_names.append(self.name)
+        return real_open(self, mode, *args, **kwargs)
+
+    def fake_post(url, data, files, headers, timeout):
+        _, fh, _ = files["file"]
+        tag = fh.read().decode()
+        return _mock_response(200, json_data={"call_id": f"fc-{tag}"})
+
+    def fake_get(url, headers, timeout, stream):
+        tag = url.rsplit("/", 1)[-1].removeprefix("fc-")
+        body = f"upscaled-{tag}".encode()
+        return _mock_response(
+            200,
+            headers={
+                "content-disposition": 'attachment; filename="ep01_upscaled.mkv"',
+                "content-length": str(len(body)),
+            },
+            body=body,
+        )
+
+    monkeypatch.setattr(Path, "open", tracking_open)
+    monkeypatch.setattr(requests, "post", fake_post)
+    monkeypatch.setattr(requests, "get", fake_get)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "modal_client.py",
+            "--endpoint",
+            "https://example.test",
+            "--input",
+            str(ep_a),
+            str(ep_b),
+            "--output",
+            str(out_dir),
+            "--max-parallel",
+            "1",
+            "--poll-interval",
+            "0",
+        ],
+    )
+
+    modal_client.run()
+
+    assert (out_dir / "ep01_upscaled.mkv").read_bytes() == b"upscaled-src-a"
+    assert (out_dir / "ep01_upscaled_2.mkv").read_bytes() == b"upscaled-src-b"
+    assert len(seen_part_names) == 2
+    assert len(set(seen_part_names)) == 2

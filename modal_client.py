@@ -505,10 +505,11 @@ def _reserve_output_path(
         suffix_num = 2
         while True:
             part_candidate = candidate.with_name(candidate.name + ".part")
-            if (
-                candidate.resolve() not in reserved_paths
-                and part_candidate.resolve() not in reserved_paths
-            ):
+            resolved_final = candidate.resolve()
+            resolved_part = part_candidate.resolve()
+            if resolved_final not in reserved_paths and resolved_part not in reserved_paths:
+                reserved_paths.add(resolved_final)
+                reserved_paths.add(resolved_part)
                 return candidate, part_candidate
             candidate = output_path.with_name(
                 f"{output_path.stem}_{suffix_num}{output_path.suffix}"
