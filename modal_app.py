@@ -648,14 +648,26 @@ def api():  # noqa: PLR0915 -- E1.13
                 if earlier is not None:
                     return earlier
                 raise HTTPException(status_code=409, detail="This upload is being submitted.")
-            call = await run_from_upload.spawn.aio(
-                upload_id=upload_id,
-                job_id=job_id,
-                input_name=input_name,
-                params={"mime_type": None, **params},
-            )
+            try:
+                call = await run_from_upload.spawn.aio(
+                    upload_id=upload_id,
+                    job_id=job_id,
+                    input_name=input_name,
+                    params={"mime_type": None, **params},
+                )
+            except BaseException:
+                # Nothing started: free the upload so the caller's retry can submit it.
+                await submits.pop.aio(upload_id, None)
+                raise
             answer = {"call_id": call.object_id, "job_id": job_id}
-            await submits.put.aio(upload_id, answer)
+            for attempt in range(3):  # a lost answer would leave replays without the call
+                try:
+                    await submits.put.aio(upload_id, answer)
+                    break
+                except Exception:
+                    if attempt == 2:
+                        raise
+                    await asyncio.sleep(1)
             return answer
 
         remote_input = f"/{job_id}/input{Path(input_name).suffix or '.bin'}"
