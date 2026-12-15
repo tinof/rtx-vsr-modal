@@ -386,8 +386,9 @@ The full measurement history, from the original 12 fps pipeline onward, is in
 
 ## HTTP API
 
-The client is a thin wrapper around three endpoints. Every request needs the proxy auth
-headers.
+The client is a thin wrapper around three endpoints: `/upscale`, `/result` and `/health`.
+Every request needs the proxy auth headers. Other callers can also upload in parts, poll a
+job's status and keep an output for more than one download (below).
 
 Submit a job. The response contains a `call_id`:
 
@@ -416,6 +417,37 @@ The output is deleted from the Volume once it has been downloaded, so a second r
 410. A failed job's files are deleted when it fails. Errors return JSON with a `detail`
 message: 400 for invalid parameters, 404 when the result has expired, 500 when upscaling
 failed.
+
+### Uploading in parts
+
+Modal caps a web request at 4 GiB and 150 seconds, so one POST cannot carry a long video.
+A caller can upload the file in parts and submit the upload id instead of `file`:
+
+1. `POST /uploads` with form fields `filename` and `size` (bytes, at most 64 GiB) returns 201
+   `{"upload_id", "part_size"}`. `part_size` is 128 MiB.
+2. `PUT /uploads/{upload_id}/parts/{index}` sends part `index` (from 0) as the raw request
+   body. Every part is exactly `part_size` bytes except the last, which holds the rest. It
+   returns `{"index", "size"}`, 400 for a wrong length and 404 for an unknown upload. A part
+   is stored whole or not at all, so a retried PUT is safe.
+3. `GET /uploads/{upload_id}` returns `{"filename", "size", "part_size", "parts"}`, where
+   `parts` maps each stored index to its size. A caller that lost its connection sends only
+   the missing parts.
+4. `POST /upscale` with `upload_id` and the usual form fields, without `file`. It returns 400
+   while a part is missing, and otherwise the `call_id` and `job_id` as above. The parts are
+   joined into one file and removed before the GPU job starts.
+
+Send exactly one of `file` and `upload_id`; both or neither gives 400.
+
+### Status, keeping and deleting an output
+
+- `GET /status/{call_id}` returns `{"status", "detail", "job_id", "output_name", "size"}`
+  without the file. `status` is `pending`, `done` or `failed`. A failed job also carries
+  `code`, the status `/result` would answer with (400 or 500). For a done job `size` is the
+  output's byte size, or null once the output was deleted.
+- `GET /result/{call_id}?keep=true` downloads the output without deleting it, so a broken
+  transfer can be fetched again.
+- `DELETE /result/{call_id}` deletes a kept output and returns 204, also when it is already
+  gone. It returns 409 while the job is still running.
 
 Health check (returns 401 without the headers):
 
@@ -493,7 +525,8 @@ client ──upload──▶ api (CPU, FastAPI) ──spawn──▶ UpscaleWork
   One container handles up to 20 concurrent requests.
 - **Job queue.** Modal web endpoints time out after 150 seconds, and video jobs run far
   longer. `POST /upscale` therefore returns a `call_id` at once, and `GET /result/{call_id}`
-  returns 202 until the file is ready.
+  returns 202 until the file is ready. A parts upload is joined by `run_from_upload`, a CPU
+  function that then waits for the GPU job, so its `call_id` works the same way.
 - **GPU worker (`UpscaleWorker`).** Its `@modal.enter()` warms CUDA and probes the encoder once
   per container. The VSR model stays loaded between jobs that share quality and output size.
 - **GPU-resident video path.** NVDEC decodes into CUDA memory, VSR runs on the decoded tensor,
@@ -576,7 +609,7 @@ an error.
 | The log says `Selected video encoder: libx264` | NVENC is unavailable: a GPU without NVENC, or an ffmpeg build that needs a newer driver. Output is correct but about ten times slower. |
 | `no kernel image is available for execution on the device` | torch is too old for the GPU. Blackwell needs `torch==2.13.0`. |
 | `401` from every endpoint | Missing or wrong `Modal-Key` / `Modal-Secret` headers. |
-| `410` from `/result` | The file was already downloaded; outputs are deleted after the first download. |
+| `410` from `/result` | The file was already downloaded; outputs are deleted after the first download unless it was fetched with `?keep=true`. |
 | A deploy setting has no effect | It was set in the shell after the deploy. Put it on the `modal deploy` command and check the worker's startup line. |
 | The output looks no sharper than a Lanczos resize | The source may be an upscaled SD master. See the 540p check in [Choosing a quality mode](#choosing-a-quality-mode). |
 | `NVENC CreateEncoder returned error 8 (intermittent) … retrying` | Expected now and then; the worker retries. A `WARNING: NVENC rejected explicit HEVC level` means the retries ran out and the driver's level was used. |

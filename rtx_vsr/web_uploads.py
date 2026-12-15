@@ -1,0 +1,145 @@
+"""The upload-in-parts routes and the Volume I/O behind them.
+
+Imported by the CPU tier only (`api` and `run_from_upload` in modal_app.py). Like the rest
+of the web tier it talks to the jobs Volume through its API and never mounts it (CLAUDE.md,
+"Volume handoff"). FastAPI is imported inside `add_upload_routes`, because the local client
+venv has no FastAPI and `import modal_app` must keep working there.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import tempfile
+import uuid
+from io import BytesIO
+from pathlib import Path
+from typing import Any
+
+import modal
+
+from rtx_vsr.uploads import (
+    PART_SIZE,
+    check_complete,
+    check_upload,
+    expected_part_size,
+    meta_path,
+    part_count,
+    part_index,
+    part_path,
+    upload_dir,
+    valid_upload_id,
+)
+
+
+async def read_upload(volume: Any, upload_id: str) -> tuple[dict, dict[int, int]]:
+    """The upload's meta.json and its stored parts as {index: size}.
+
+    Raises FileNotFoundError for an unknown or malformed upload id.
+    """
+    if not valid_upload_id(upload_id):
+        raise FileNotFoundError(upload_id)
+    try:
+        raw = b"".join([chunk async for chunk in volume.read_file.aio(meta_path(upload_id))])
+        entries = await volume.listdir.aio(upload_dir(upload_id))
+    except modal.exception.NotFoundError as exc:
+        raise FileNotFoundError(upload_id) from exc
+    listing: dict[int, int] = {}
+    for entry in entries:
+        index = part_index(entry.path)
+        if index is not None:
+            listing[index] = entry.size
+    return json.loads(raw), listing
+
+
+async def assemble_upload(volume: Any, upload_id: str, remote_input: str) -> int:
+    """Join the parts into `remote_input` on the Volume and drop the upload. Returns the size.
+
+    Runs in `run_from_upload`, not the web tier: joining several GB takes longer than a
+    web request may. The parts are read through the Volume API onto local disk (Modal's
+    per-container disk quota is 512 GiB) and uploaded back as one file.
+    """
+    meta, listing = await read_upload(volume, upload_id)
+    size, part_size = int(meta["size"]), int(meta["part_size"])
+    check_complete(listing, size, part_size)
+    with tempfile.TemporaryDirectory(prefix="rtx-upload-") as scratch:
+        local = Path(scratch) / "input"
+        with local.open("wb") as out:
+            for index in range(part_count(size, part_size)):
+                async for chunk in volume.read_file.aio(part_path(upload_id, index)):
+                    out.write(chunk)
+        written = local.stat().st_size
+        if written != size:
+            raise RuntimeError(f"Upload {upload_id} joined to {written} bytes, expected {size}.")
+        async with volume.batch_upload.aio() as batch:
+            batch.put_file(local, remote_input)
+    with contextlib.suppress(FileNotFoundError):
+        await volume.remove_file.aio(upload_dir(upload_id), recursive=True)
+    return size
+
+
+def add_upload_routes(web_app: Any, volume: Any) -> None:
+    """Register POST /uploads, PUT /uploads/{id}/parts/{index} and GET /uploads/{id}."""
+    from fastapi import Form, HTTPException, Request
+
+    async def _known(upload_id: str) -> tuple[dict, dict[int, int]]:
+        try:
+            return await read_upload(volume, upload_id)
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="Unknown upload_id.") from None
+
+    @web_app.post("/uploads", status_code=201)
+    async def create_upload(filename: str = Form(...), size: int = Form(...)):
+        try:
+            name = check_upload(filename, size)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        upload_id = uuid.uuid4().hex
+        meta = {"filename": name, "size": size, "part_size": PART_SIZE}
+        async with volume.batch_upload.aio() as batch:
+            batch.put_file(BytesIO(json.dumps(meta).encode()), meta_path(upload_id))
+        return {"upload_id": upload_id, "part_size": PART_SIZE}
+
+    @web_app.put("/uploads/{upload_id}/parts/{index}")
+    async def put_part(upload_id: str, index: int, request: Request):
+        meta, _ = await _known(upload_id)
+        try:
+            expected = expected_part_size(int(meta["size"]), index, int(meta["part_size"]))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        declared = request.headers.get("content-length")
+        if declared is not None and declared != str(expected):
+            raise HTTPException(
+                status_code=400,
+                detail=f"part {index} must be {expected} bytes, got Content-Length {declared}.",
+            )
+        # Spool to local disk, then commit the part in one batch: a part is either fully
+        # stored or absent, and force=True lets a retried PUT overwrite the same part.
+        with tempfile.NamedTemporaryFile(prefix="rtx-part-") as spool:
+            received = 0
+            async for chunk in request.stream():
+                received += len(chunk)
+                if received > expected:
+                    raise HTTPException(
+                        status_code=400, detail=f"part {index} is longer than {expected} bytes."
+                    )
+                spool.write(chunk)
+            if received != expected:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"part {index} must be {expected} bytes, got {received}.",
+                )
+            spool.flush()
+            async with volume.batch_upload.aio(force=True) as batch:
+                batch.put_file(spool.name, part_path(upload_id, index))
+        return {"index": index, "size": received}
+
+    @web_app.get("/uploads/{upload_id}")
+    async def upload_status(upload_id: str):
+        meta, listing = await _known(upload_id)
+        return {
+            "filename": meta["filename"],
+            "size": meta["size"],
+            "part_size": meta["part_size"],
+            "parts": {str(index): size for index, size in sorted(listing.items())},
+        }
