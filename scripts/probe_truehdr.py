@@ -67,7 +67,8 @@ CLIP = "/jobs/probe-par/input.mkv"
 # modal_app helpers execed inside the container (pure functions, no Modal objects).
 HELPERS = (
     "RGB10A2_ALPHA", "_unpack_rgb10a2", "_rgb10a2_alpha_ok", "_pq_nits_table",
-    "_HdrLightLevels", "_hdr10_to_p010", "_rgb_to_p010", "insert_sei_before_irap_slice",
+    "LETTERBOX_ROW_NITS", "LETTERBOX_STEPS", "CLL_PERCENTILE", "_letterbox_depths",
+    "_letterbox_rows", "_percentile_code", "_light_level_summary", "_HdrLightLevels", "_hdr10_to_p010", "_rgb_to_p010", "insert_sei_before_irap_slice",
     "_SWS_MATRIX", "_probe_decode_hints", "_ffmpeg_decode_command", "_remux_color_args",
     "SDR_VUI_BSF", "HDR_VUI_BSF",
 )
