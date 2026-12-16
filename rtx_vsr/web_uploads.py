@@ -15,8 +15,11 @@ import shutil
 import tempfile
 import time
 import uuid
+from collections import deque
 from collections.abc import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
+from itertools import islice
 from typing import Any
 
 import modal
@@ -91,12 +94,20 @@ async def assemble_upload(volume: Any, upload_id: str, remote_input: str) -> int
         target.parent.mkdir(parents=True, exist_ok=True)
         # Background commits can expose a partial copy. Only reuse the final name.
         staging = target.with_name(".joining")
-        with staging.open("wb") as out:
-            for index in range(part_count(size, part_size)):
-                part = JOBS_DIR / part_path(upload_id, index).lstrip("/")
-                with part.open("rb") as stream:
+        # Overlap mount reads, keeping at most four 128 MiB parts in memory.
+        # A single writer drains futures in index order even if reads finish out of order.
+        parts = iter(
+            JOBS_DIR / part_path(upload_id, i).lstrip("/")
+            for i in range(part_count(size, part_size))
+        )
+        with ThreadPoolExecutor(max_workers=4) as pool, staging.open("wb") as out:
+            pending = deque(pool.submit(part.read_bytes) for part in islice(parts, 4))
+            while pending:
+                with BytesIO(await asyncio.wrap_future(pending.popleft())) as stream:
                     shutil.copyfileobj(stream, out, length=4 * 1024**2)
                 await asyncio.sleep(0)  # allow cancellation between parts
+                if (part := next(parts, None)) is not None:
+                    pending.append(pool.submit(part.read_bytes))
         written = staging.stat().st_size
         if written != size:
             raise RuntimeError(f"Upload {upload_id} joined to {written} bytes, expected {size}.")

@@ -348,3 +348,27 @@ def test_join_interruption_cleans_job_except_on_preemption(mount, tmp_path, monk
     assert not (tmp_path / "job1/input.mkv").exists()
     assert (tmp_path / "job1/.joining").exists() == (failure is KeyboardInterrupt)
     assert part_path(UPLOAD_ID, 0) in volume.files
+
+
+@pytest.mark.parametrize("user_cancel", [True, False])
+def test_async_join_cancellation_preserves_only_preemption(mount, tmp_path, monkeypatch, user_cancel):
+    import modal_app
+
+    volume = mount(_stored_upload(b"abcdefghijk", part_size=4))
+    monkeypatch.setattr(modal_app, "jobs_volume", volume)
+    monkeypatch.setattr(modal_app, "JOBS_DIR", tmp_path)
+
+    def cancel_during_copy(stream, out, length):
+        out.write(stream.read())
+        task = asyncio.current_task()
+        assert task is not None
+        if user_cancel:
+            task.cancel("Input was cancelled by user")
+        else:
+            task.cancel()
+
+    monkeypatch.setattr(web_uploads.shutil, "copyfileobj", cancel_during_copy)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(modal_app.run_from_upload.local(UPLOAD_ID, "job1", "test.mkv", {}))
+    assert (tmp_path / "job1").exists() == (not user_cancel)
+    assert part_path(UPLOAD_ID, 0) in volume.files
