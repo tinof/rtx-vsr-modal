@@ -407,9 +407,86 @@ def _pq_nits_table(device):
     return nits.to(torch.float32).to(device)
 
 
+# Letterbox-aware MaxFALL (F6.2), with hdr-analyze's row rule (hdr_analyzer_mvp/src/crop.rs):
+# a row is picture when at least LETTERBOX_MIN_LIT of its pixels sampled every
+# LETTERBOX_COLUMN_STEP columns are non-black, that is above 1% of the signal (PQ code 11,
+# about 0.003 nits). Here it holds job-wide: a row lit in any frame is picture, the union of
+# every frame's crop. Bars are the rows counted in from the top and bottom edges that never
+# were. Candidate crops run from 0 to H/4 rows per edge in H/(4 * LETTERBOX_STEPS) steps;
+# the deepest candidate inside the bars is used, so a few black rows may still count
+# (under 0.5% low at 2160 rows).
+# MaxCLL keeps the raw maximum as the signalled value. The log also prints the brightest
+# frame's CLL_PERCENTILE code (per frame, from a 1/16 subsample), like hdr-analyze's
+# percentile peak estimator; it is never written.
+LETTERBOX_BLACK_CODE = 10  # non-black: code > 1% of 1023
+LETTERBOX_MIN_LIT = 0.10
+LETTERBOX_COLUMN_STEP = 10
+LETTERBOX_STEPS = 128
+CLL_PERCENTILE = 0.9999
+
+
+def _letterbox_depths(height: int) -> list[int]:
+    """Candidate bar depths per edge, in rows: 0 to height // 4, ascending."""
+    steps = LETTERBOX_STEPS
+    return sorted({(i * height) // (4 * steps) for i in range(steps + 1)})
+
+
+def _letterbox_rows(row_peak_lit: list[int], sampled_width: int) -> tuple[int, int]:
+    """(top, bottom) rows that stayed black in every frame, counted in from each edge.
+
+    `row_peak_lit` is each row's largest count of non-black samples in one frame, out of
+    `sampled_width` samples per row. A job with no lit row has no picture to find bars
+    around, so it returns (0, 0).
+    """
+    # ceil without math: scripts/probe_truehdr.py execs this source without the imports.
+    required = max(-int(-(LETTERBOX_MIN_LIT * sampled_width) // 1), 1)
+    dark = [lit < required for lit in row_peak_lit]
+    if all(dark):
+        return 0, 0
+    top = dark.index(False)
+    bottom = dark[::-1].index(False)
+    return top, bottom
+
+
+def _percentile_code(hist: list[float], fraction: float) -> int:
+    """Nearest-rank code of a code histogram: the first code whose running count reaches
+    `fraction` of the total. An empty histogram gives 0."""
+    total = sum(hist)
+    if total <= 0:
+        return 0
+    rank = fraction * total
+    running = 0.0
+    for code, count in enumerate(hist):
+        running += count
+        if running >= rank:
+            return code
+    return len(hist) - 1
+
+
+def _light_level_summary(max_code: int, percentile_code: int, row_peak_lit: list[int],
+                         crop_falls: list[list[float]], sampled_width: int, nits: list[float]):
+    """(MaxCLL, MaxFALL, MaxCLL p99.99, (top rows, bottom rows, height)) from the job's sums.
+
+    `crop_falls[i][j]` is the brightest frame mean over rows [d[i], height - d[j]), with d
+    from _letterbox_depths. MaxFALL takes the deepest candidate inside the detected bars.
+    """
+    height = len(row_peak_lit)
+    if height == 0:
+        return nits[max_code], 0.0, 0.0, (0, 0, 0)
+    depths = _letterbox_depths(height)
+    top, bottom = _letterbox_rows(row_peak_lit, sampled_width)
+    i = max(k for k, depth in enumerate(depths) if depth <= top)
+    j = max(k for k, depth in enumerate(depths) if depth <= bottom)
+    return nits[max_code], crop_falls[i][j], nits[percentile_code], (depths[i], depths[j], height)
+
+
 class _HdrLightLevels:
     """Running MaxCLL / MaxFALL of the encoded frames, kept on the GPU (no host syncs).
 
+    Per frame it keeps the brightest code, each row's largest count of non-black samples,
+    the brightest frame mean of every candidate letterbox crop, and the largest per-frame
+    percentile code. The crop is chosen once, in `combine`, from the rows that stayed black
+    in every frame.
     One instance per worker thread; the totals are combined after the threads finish,
     because four threads updating one tensor could lose updates.
     """
@@ -419,25 +496,87 @@ class _HdrLightLevels:
 
         self.table = _pq_nits_table(device)
         self.max_code = torch.zeros((), dtype=torch.int32, device=device)
-        self.max_fall = torch.zeros((), dtype=torch.float32, device=device)
+        self.row_peak_lit = None  # allocated at the first frame, when its size is known
+
+    def _allocate(self, height: int, width: int) -> None:
+        import torch
+
+        device = self.table.device
+        depths = _letterbox_depths(height)
+        self.sampled_width = len(range(0, width, LETTERBOX_COLUMN_STEP))
+        self.starts = torch.tensor(depths, dtype=torch.int64, device=device)
+        self.ends = torch.tensor([height - d for d in depths], dtype=torch.int64, device=device)
+        rows = [[(height - top - bottom) * width for bottom in depths] for top in depths]
+        self.areas = torch.tensor(rows, dtype=torch.float64, device=device)
+        self.row_peak_lit = torch.zeros(height, dtype=torch.int64, device=device)
+        self.crop_falls = torch.zeros((len(depths), len(depths)), dtype=torch.float64, device=device)
+        self.percentile_code = torch.zeros((), dtype=torch.int64, device=device)
 
     def update(self, red, green, blue) -> None:
         """One frame's (H,W) int32 PQ code planes."""
         import torch
 
         brightest = torch.maximum(torch.maximum(red, green), blue)
+        if self.row_peak_lit is None:
+            self._allocate(*brightest.shape)
         torch.maximum(self.max_code, brightest.amax(), out=self.max_code)
-        torch.maximum(self.max_fall, self.table[brightest].mean(), out=self.max_fall)
+        lit = (brightest[:, ::LETTERBOX_COLUMN_STEP] > LETTERBOX_BLACK_CODE).sum(dim=1)
+        torch.maximum(self.row_peak_lit, lit, out=self.row_peak_lit)
+        rows = self.table[brightest].sum(dim=1).double()
+        csum = torch.cat([rows.new_zeros(1), rows.cumsum(0)])
+        means = (csum[self.ends][None, :] - csum[self.starts][:, None]) / self.areas
+        torch.maximum(self.crop_falls, means, out=self.crop_falls)
+        # This frame's nearest-rank percentile code (see _percentile_code), on the GPU.
+        # histc, not bincount: CUDA bincount reads input.max() back to the host every call.
+        hist = torch.histc(brightest[::4, ::4].float(), bins=1024, min=-0.5, max=1023.5)
+        running = hist.cumsum(0)
+        code = (running < CLL_PERCENTILE * running[-1]).sum()
+        torch.maximum(self.percentile_code, code, out=self.percentile_code)
 
     @staticmethod
-    def combine(levels: list["_HdrLightLevels"]) -> tuple[float, float]:
-        """(MaxCLL, MaxFALL) in nits across all threads."""
-        if not levels:
-            return 0.0, 0.0
-        table = levels[0].table
-        cll = max(float(table[level.max_code]) for level in levels)
-        fall = max(float(level.max_fall) for level in levels)
-        return cll, fall
+    def combine(levels: list["_HdrLightLevels"]):
+        """(MaxCLL, MaxFALL, MaxCLL p99.99, (top, bottom, height)) in nits across threads."""
+        used = [level for level in levels if level.row_peak_lit is not None]
+        if not used:
+            return 0.0, 0.0, 0.0, (0, 0, 0)
+        import torch
+
+        return _light_level_summary(
+            max(int(level.max_code) for level in used),
+            max(int(level.percentile_code) for level in used),
+            torch.stack([level.row_peak_lit for level in used]).amax(0).tolist(),
+            torch.stack([level.crop_falls for level in used]).amax(0).tolist(),
+            used[0].sampled_width, used[0].table.tolist(),
+        )
+
+
+def _write_light_levels(hdr: HdrSettings, summary, measured: bool, paths,
+                        expected_sei: int) -> tuple[int, int]:
+    """Patch a light-level summary into the intermediates (when measured) and log it."""
+    cll, fall, p9999, (top, bottom, height) = summary
+    written: tuple[int, int] | None = (hdr.max_cll, hdr.max_fall)
+    source = "explicit max_cll"
+    if hdr.measure_cll:
+        if not measured:
+            print(
+                "WARNING: HDR10 light levels were not measured; the output keeps the static "
+                f"placeholder MaxCLL/MaxFALL {hdr.max_cll}/{hdr.max_fall} nits."
+            )
+            written = None
+        else:
+            written = patch_cll_sei(paths, hdr, cll, fall, expected_sei)
+        source = "measured" if written else "static fallback"
+        written = written or (hdr.max_cll, hdr.max_fall)
+    if top or bottom:
+        area = f"MaxFALL excludes letterbox rows {top} top / {bottom} bottom of {height}"
+    else:
+        area = "MaxFALL over the full frame (no letterbox found)"
+    print(
+        f"HDR10 light levels: measured MaxCLL/MaxFALL {cll:.1f}/{fall:.1f} nits; "
+        f"written {written[0]}/{written[1]} ({source}); MaxCLL p99.99 {p9999:.1f} nits; "
+        f"{area}."
+    )
+    return written
 
 
 def _signal_light_levels(hdr: HdrSettings, levels: list[_HdrLightLevels], paths,
@@ -449,25 +588,9 @@ def _signal_light_levels(hdr: HdrSettings, levels: list[_HdrLightLevels], paths,
     same whole-job values. Returns the (MaxCLL, MaxFALL) the stream now carries, which the
     Matroska output repeats in its track header.
     """
-    cll, fall = _HdrLightLevels.combine(levels)
-    written: tuple[int, int] | None = (hdr.max_cll, hdr.max_fall)
-    source = "explicit max_cll"
-    if hdr.measure_cll:
-        if not levels:
-            print(
-                "WARNING: HDR10 light levels were not measured; the output keeps the static "
-                f"placeholder MaxCLL/MaxFALL {hdr.max_cll}/{hdr.max_fall} nits."
-            )
-            written = None
-        else:
-            written = patch_cll_sei(paths, hdr, cll, fall, expected_sei)
-        source = "measured" if written else "static fallback"
-        written = written or (hdr.max_cll, hdr.max_fall)
-    print(
-        f"HDR10 light levels: measured MaxCLL/MaxFALL {cll:.1f}/{fall:.1f} nits; "
-        f"written {written[0]}/{written[1]} ({source})."
-    )
-    return written
+    summary = _HdrLightLevels.combine(levels)
+    measured = summary[3][2] > 0  # at least one slot saw a frame
+    return _write_light_levels(hdr, summary, measured, paths, expected_sei)
 
 
 def _hdr10_to_p010(packed, levels: "_HdrLightLevels | None" = None):

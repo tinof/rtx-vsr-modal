@@ -172,18 +172,11 @@ closed on 2026-12-14.
 
 ### F6: Letterbox-aware MaxFALL and robust MaxCLL
 
-- **Status:** Open; letterbox bars count in the frame average, so MaxFALL reads about 1.33x low
-  on 2.39:1 sources (docs/HDR-AND-CONTAINERS.md "HDR10 output"). Both `libreelec-CB1` (L5 active area) and `hdr-analyze`
-  (7-probe crop) exclude letterbox bars before metering, and `hdr-analyze` measured raw pixel max
-  over-reading TrueHDR overshoot pixels (2971-3347 PQ vs ~2771 / ~500 nits at p99.99).
+- **Status:** Partial; F6.2 measures MaxFALL without letterbox bars and logs the per-frame
+  p99.99 MaxCLL (docs/ROADMAP_LOG.md); F6.3, the GPU round-trip on a 2.39:1 clip, is open.
 - **Decided 2026-12-14 (owner):** MaxFALL excludes letterbox bars; MaxCLL keeps the raw max as the
   signalled value and the log also prints the 99.99th percentile. Signalling p99.99 and leaving it
   as is were not taken.
-- [F6.2][desk] Exclude letterbox bars from the MaxFALL frame average and log the 99.99th-percentile
-  MaxCLL beside the raw max in the light-level measurement (`rtx_vsr/video_gpu.py`,
-  `rtx_vsr/video_segmented.py`, helpers in `rtx_vsr/hdr.py`), and update docs/HDR-AND-CONTAINERS.md
-  "HDR10 output". Gate: `gate` and unit tests on synthetic frames: a 2.39:1 letterboxed frame gives
-  the active-area average, and overshoot pixels leave the logged p99.99 below the raw max. Needs: E2.2.
 - [F6.3][owner][modal] HDR round-trip on a 2.39:1 clip, single-session and segmented: MaxFALL rises
   by about 1.33x against the pre-change deploy, MaxCLL is unchanged and the log shows p99.99. Gate:
   those results in docs/PERF-HISTORY.md. Needs: F6.2.

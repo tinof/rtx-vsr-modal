@@ -4,6 +4,21 @@ Closed steps and items of [`ROADMAP.md`](../ROADMAP.md), newest first. Each clos
 as `## <date>: <ID> <title> (PR #<n>)`, with its full text and the gate evidence. IDs listed here are
 never reused.
 
+## 2026-12-16: F6.2 Letterbox-aware MaxFALL and logged p99.99 MaxCLL (PR #29)
+
+- [F6.2][desk] Exclude letterbox bars from the MaxFALL frame average and log the 99.99th-percentile
+  MaxCLL beside the raw max in the light-level measurement (`rtx_vsr/video_gpu.py`,
+  `rtx_vsr/video_segmented.py`, helpers in `rtx_vsr/hdr.py`), and update docs/HDR-AND-CONTAINERS.md
+  "HDR10 output". Gate: `gate` and unit tests on synthetic frames: a 2.39:1 letterboxed frame gives
+  the active-area average, and overshoot pixels leave the logged p99.99 below the raw max. Needs: E2.2.
+
+- **Decided 2026-12-16 (agent, recommended; owner may override):** the logged p99.99 is the
+  largest per-frame 99.99th percentile (as `hdr-analyze`'s percentile estimator), not one pooled
+  over the whole job, which would hide short highlights; bars are one job-wide crop, not per frame,
+  with `hdr-analyze`'s non-black row rule (10% of samples above 1% signal) instead of a 1-nit mean.
+- **Resolution:** `_HdrLightLevels` (`rtx_vsr/hdr.py`) keeps, per frame on the GPU, each row's peak count of non-black samples, the brightest mean of a grid of candidate letterbox crops (0 to H/4 per edge in H/512 steps) and the largest per-frame p99.99 code. `combine` picks the deepest crop inside the rows that were never non-black (`hdr-analyze`'s row rule, job-wide), so MaxFALL covers the picture area; MaxCLL still signals the raw max. The log line adds `MaxCLL p99.99` and the excluded rows. The video paths are unchanged; `modal_app.py` and `scripts/probe_truehdr.py` export the new pure helpers.
+- **Evidence:** `gate` passed; `uv run --frozen pytest tests/` 198 passed, 2 skipped (torch); new `tests/test_light_levels.py` covers a 2.39:1 frame giving the active-area average, dark picture rows staying picture, and overshoot pixels leaving p99.99 below the raw max; the torch parity test passed locally with torch 2.13.0 on CPU. CodeRabbit and a Neon extra pass: LGTM. GPU behaviour and cost are F6.3.
+
 ## 2026-12-15: F9.2 Add multi-input / directory batch mode with --max-parallel to modal_client.py (PR #24)
 
 - [F9.2][desk][batch] Add multi-input / directory batch mode with `--max-parallel` to
