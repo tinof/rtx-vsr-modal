@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import modal
@@ -97,7 +96,7 @@ class FakeVolume:
         self.files: dict[str, bytes] = dict(files or {})
         self.listdir = _Aio(self._listdir)
         self.read_file = _Aio(self._read_file)
-        self.batch_upload = _Aio(self._batch_upload)
+
         self.remove_file = _Aio(self._remove_file)
 
     async def _listdir(self, path):
@@ -117,23 +116,6 @@ class FakeVolume:
         data = self.files[path]
         for start in range(0, len(data), 4):
             yield data[start : start + 4]
-
-    def _batch_upload(self, force=False):
-        volume = self
-
-        class _Batch:
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *exc):
-                return False
-
-            def put_file(self, local, remote):
-                if remote in volume.files and not force:
-                    raise FileExistsError(remote)
-                volume.files[remote] = Path(local).read_bytes()
-
-        return _Batch()
 
     async def _remove_file(self, path, recursive=False):
         prefix = path.rstrip("/") + "/"
@@ -164,17 +146,41 @@ def test_read_upload_lists_parts_and_refuses_unknown_ids():
         asyncio.run(web_uploads.read_upload(volume, "../escape"))
 
 
-def test_assemble_joins_parts_in_order_and_drops_the_upload():
+@pytest.fixture
+def mount(tmp_path, monkeypatch):
+    monkeypatch.setattr(web_uploads, "JOBS_DIR", tmp_path)
+
+    def prepare(volume):
+        async def reload():
+            for name, data in volume.files.items():
+                path = tmp_path / name.lstrip("/")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+
+        async def commit():
+            volume.files = {
+                "/" + str(path.relative_to(tmp_path)): path.read_bytes()
+                for path in tmp_path.rglob("*") if path.is_file()
+            }
+
+        volume.reload = _Aio(reload)
+        volume.commit = _Aio(commit)
+        return volume
+
+    return prepare
+
+
+def test_assemble_joins_parts_in_order_and_drops_the_upload(mount):
     data = bytes(range(23))
-    volume = _stored_upload(data, part_size=5)
+    volume = mount(_stored_upload(data, part_size=5))
     size = asyncio.run(web_uploads.assemble_upload(volume, UPLOAD_ID, "/job1/input.mkv"))
     assert size == 23
     assert volume.files["/job1/input.mkv"] == data
     assert not [name for name in volume.files if name.startswith("/uploads/")]
 
 
-def test_assemble_refuses_an_incomplete_upload_and_keeps_it():
-    volume = _stored_upload(bytes(range(23)), part_size=5)
+def test_assemble_refuses_an_incomplete_upload_and_keeps_it(mount):
+    volume = mount(_stored_upload(bytes(range(23)), part_size=5))
     del volume.files[part_path(UPLOAD_ID, 2)]
     with pytest.raises(ValueError, match="incomplete"):
         asyncio.run(web_uploads.assemble_upload(volume, UPLOAD_ID, "/job1/input.mkv"))
@@ -228,19 +234,19 @@ def test_remove_if_present_raises_other_invalid_errors():
         )
 
 
-def test_assemble_after_a_preemption_reuses_the_joined_input():
+def test_assemble_after_a_preemption_reuses_the_joined_input(mount):
     """Modal reruns a preempted run_from_upload; the parts are gone but the input is there."""
     data = bytes(range(23))
-    volume = _stored_upload(data, part_size=5)
+    volume = mount(_stored_upload(data, part_size=5))
     asyncio.run(web_uploads.assemble_upload(volume, UPLOAD_ID, "/job1/input.mkv"))
     size = asyncio.run(web_uploads.assemble_upload(volume, UPLOAD_ID, "/job1/input.mkv"))
     assert size == 23
     assert volume.files["/job1/input.mkv"] == data
 
 
-def test_assemble_without_parts_or_input_still_refuses():
+def test_assemble_without_parts_or_input_still_refuses(mount):
     with pytest.raises(FileNotFoundError):
-        asyncio.run(web_uploads.assemble_upload(FakeVolume(), UPLOAD_ID, "/job1/input.mkv"))
+        asyncio.run(web_uploads.assemble_upload(mount(FakeVolume()), UPLOAD_ID, "/job1/input.mkv"))
 
 
 class FakeDict:
@@ -307,3 +313,38 @@ def test_submit_once_reports_a_reservation_still_spawning(monkeypatch):
     log = []
     assert asyncio.run(web_uploads.submit_once(submits, UPLOAD_ID, "job2", _spawner(log))) is None
     assert log == []
+
+
+def test_assemble_restarts_partial_copy(mount):
+    volume = mount(_stored_upload(b"abcdefghijk", part_size=4))
+    volume.files["/job1/.joining"] = b"stale"
+    asyncio.run(web_uploads.assemble_upload(volume, UPLOAD_ID, "/job1/input.mkv"))
+    assert volume.files == {"/job1/input.mkv": b"abcdefghijk"}
+
+
+def test_assemble_preempted_after_commit_finishes_cleanup(mount):
+    volume = mount(_stored_upload(b"abcdefghijk", part_size=4))
+    volume.files["/job1/input.mkv"] = b"abcdefghijk"
+    del volume.files[part_path(UPLOAD_ID, 1)]
+    asyncio.run(web_uploads.assemble_upload(volume, UPLOAD_ID, "/job1/input.mkv"))
+    assert volume.files == {"/job1/input.mkv": b"abcdefghijk"}
+
+
+@pytest.mark.parametrize("failure", [OSError, modal.exception.InputCancellation, KeyboardInterrupt])
+def test_join_interruption_cleans_job_except_on_preemption(mount, tmp_path, monkeypatch, failure):
+    import modal_app
+
+    volume = mount(_stored_upload(b"abcdefghijk", part_size=4))
+    monkeypatch.setattr(modal_app, "jobs_volume", volume)
+    monkeypatch.setattr(modal_app, "JOBS_DIR", tmp_path)
+
+    def interrupted_copy(stream, out, length):
+        out.write(stream.read(2))
+        raise failure("interrupted")
+
+    monkeypatch.setattr(web_uploads.shutil, "copyfileobj", interrupted_copy)
+    with pytest.raises(failure, match="interrupted"):
+        asyncio.run(modal_app.run_from_upload.local(UPLOAD_ID, "job1", "test.mkv", {}))
+    assert not (tmp_path / "job1/input.mkv").exists()
+    assert (tmp_path / "job1/.joining").exists() == (failure is KeyboardInterrupt)
+    assert part_path(UPLOAD_ID, 0) in volume.files

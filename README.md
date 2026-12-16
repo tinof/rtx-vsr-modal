@@ -661,8 +661,8 @@ Only the upscaling logic is specific to this project. Keep these for any Modal G
 
 - The CPU web tier and GPU worker split, so GPU time is billed only for GPU work.
 - The job-queue API, which avoids the 150-second limit on web endpoints.
-- The `modal.Volume` file handoff: the web tier uses the Volume API (`batch_upload`,
-  `read_file`, `remove_file`) and only the GPU worker mounts the Volume.
+- The web tier uses the `modal.Volume` API (`batch_upload`, `read_file`, `remove_file`).
+  Only the CPU function that joins upload parts and the GPU worker mount the Volume.
 - `requires_proxy_auth=True` and the client's submit-and-poll loop.
 - `@modal.enter()` for anything expensive to initialise.
 
