@@ -796,3 +796,31 @@ Mean absolute Laplacian of the 4K output (the `BICUBIC` mode gives 1.01):
 With `MODAL_GPU_ENCODER=0` the 14 s clip (352 frames, audio 80 ms shorter than the video)
 came out with 347 frames: `-shortest` cut the picture to the audio. Without the flag both
 containers have 352. The GPU paths never used it.
+
+## Letterbox-aware MaxFALL on a GPU (F6.3): measured 2026-12-16
+
+The F6.2 change (PR #29) against the commit before it (d046887), as bench deploys
+`rtx-bench-f63pre` and `rtx-bench-f63`, both on 620.70.10 hosts (the unverified-driver
+WARNING fired; VSR and TrueHDR loaded). Input: 1080p25 web footage cropped to 1920x804 and
+padded back to 1080 with black bars (2.39:1, 138 rows per edge), x264 CRF 14 with copied
+audio. 2x, `HIGHBITRATE_ULTRA`, `truehdr=on` with the defaults, mp4. Each job was the
+first in its container.
+
+| Job | MaxCLL before / after | MaxFALL before / after | Ratio | p99.99 (after) | Bars found |
+|---|---|---|---|---|---|
+| 12 s, single session (300 frames) | 654.8 / 654.8 | 2.7 / 3.6 | 1.33x | 387.1 | 270 top / 270 bottom of 2160 |
+| 45 s, 4 segments on 4 sessions (1125 frames) | 678.8 / 678.8 | 8.3 / 11.1 | 1.34x | 620.3 | 270 top / 270 bottom of 2160 |
+
+- MaxFALL rose by the picture-area ratio: 2160/1620 rows is 1.333. The true bars are 276
+  rows; VSR probably spreads the picture edge into the first rows of each bar, so the crop stopped
+  at the 270-row candidate and MaxFALL reads about 0.7% under the 1608-row picture.
+- MaxCLL is unchanged and still the raw max. p99.99 sits well below it on the short clip
+  (TrueHDR overshoot pixels) and close to it on the long one.
+- The video is unchanged: before and after outputs have the same size (29,919,697 and
+  66,425,447 bytes) and differ only in the MaxFALL byte of each keyframe's CLL SEI (2 and
+  7 bytes). 300 and 1125 frames, `Main 10`, level 153, PQ, CLL SEI on every keyframe.
+- Cost of the crop grid and percentile: single session 13.7 then 13.0 fps end to end,
+  segmented encode 70.4 then 72.6 fps. One cold job per container cannot separate a few
+  percent from noise, so the cost is unmeasured but small.
+- This clip is dark (MaxFALL 3-11 nits), so the absolute values say nothing about films
+  with bright scenes. Inputs and outputs: `/srv/data/rtx-vsr-sweep/f63/` on the dev host.
