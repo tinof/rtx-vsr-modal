@@ -62,9 +62,7 @@ Order (2026-11-26, owner; reordered 2026-12-14): hygiene first. The driver log a
 gate come first, then the TV-series client work they unblock, then the refactors, measurements
 and product work, then deferred refinements.
 
-**Focus (set 2026-12-14):** E2.2, E2.3, E1.2, F2.2; the CPU test gate unblocks six steps,
-E1.2 shares E2.3's gate line, and F2 is priority 1. E1.17 (the GPU check of the `rtx_vsr/` split)
-closed on 2026-12-14.
+**Focus (set 2026-12-16):** E2.3, E1.2, F9.3; match local checks to CI and warn about low-detail or interlaced sources before upscaling.
 
 1. **Clean logs on a mixed driver fleet** (F2). Outcome: a worker log on any current Modal host
    shows no warning unless something is really wrong, so step 8 of the verification protocol can
