@@ -540,7 +540,12 @@ def _failure_detail(exc: BaseException) -> tuple[int, str]:
 # the GPU would idle while several GB are copied. The call then waits for the worker, so its
 # call id answers /status and /result exactly as a direct upload's call id does.
 @app.function(
-    image=web_image, timeout=3 * 3600 + 1800, memory=2048, volumes={str(JOBS_DIR): jobs_volume}
+    image=web_image,
+    timeout=3 * 3600 + 1800,
+    memory=2048,
+    # The same 3.49 GB mount copy and commit took over a minute in eu-south.
+    region="us-east",
+    volumes={str(JOBS_DIR): jobs_volume},
 )
 async def run_from_upload(upload_id: str, job_id: str, input_name: str, params: dict) -> dict:
     remote_input = f"/{job_id}/input{Path(input_name).suffix or '.bin'}"
