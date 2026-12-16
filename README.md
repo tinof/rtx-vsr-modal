@@ -267,9 +267,10 @@ python modal_client.py --endpoint "$ENDPOINT" --input ./input.mkv --scale 2.0 \
   brightest pixel and the brightest frame average of the encoded frames and writes those
   values (rounded up) into every keyframe. An explicit `max_cll="a,b"` is written as given.
   The 300 nits of the StaxRip command overstate MaxFALL on dark drama, where test clips
-  measured 30-52 nits. Letterbox bars count in the frame average, so MaxFALL reads slightly
-  low on letterboxed sources (about 1.33x low for 2.39:1 in a 16:9 frame). The worker log
-  prints the values: `HDR10 light levels: measured … ; written … (measured)`.
+  measured 30-52 nits. Letterbox bars are left out of the frame average, so a 2.39:1 film
+  in a 16:9 frame gets the MaxFALL of its picture area. The worker log prints the values,
+  the 99.99th-percentile MaxCLL and the excluded bar rows:
+  `HDR10 light levels: measured … ; written … (measured); MaxCLL p99.99 …`.
 - TrueHDR adds about 1 ms of GPU work per 4K frame and the BT.2020 conversion about
   1.2 ms. Short inputs run at SDR speed. On the four-encoder path the encode phase measured
   14-18% slower (55-63 against 67-72 fps). `debanding=off` cut TrueHDR from 0.31 to 0.14 ms
