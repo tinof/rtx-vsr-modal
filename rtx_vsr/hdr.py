@@ -407,14 +407,20 @@ def _pq_nits_table(device):
     return nits.to(torch.float32).to(device)
 
 
-# Letterbox-aware MaxFALL (F6.2). A row is a letterbox bar when its mean stayed at or below
-# LETTERBOX_ROW_NITS in every frame of the job (1 nit is PQ code 153). Candidate crops run
-# from 0 to H/4 rows per edge in H/(4 * LETTERBOX_STEPS) steps; the deepest candidate inside
-# the bars is used, so a few black rows may still count (under 0.5% low at 2160 rows).
+# Letterbox-aware MaxFALL (F6.2), with hdr-analyze's row rule (hdr_analyzer_mvp/src/crop.rs):
+# a row is picture when at least LETTERBOX_MIN_LIT of its pixels sampled every
+# LETTERBOX_COLUMN_STEP columns are non-black, that is above 1% of the signal (PQ code 11,
+# about 0.003 nits). Here it holds job-wide: a row lit in any frame is picture, the union of
+# every frame's crop. Bars are the rows counted in from the top and bottom edges that never
+# were. Candidate crops run from 0 to H/4 rows per edge in H/(4 * LETTERBOX_STEPS) steps;
+# the deepest candidate inside the bars is used, so a few black rows may still count
+# (under 0.5% low at 2160 rows).
 # MaxCLL keeps the raw maximum as the signalled value. The log also prints the brightest
 # frame's CLL_PERCENTILE code (per frame, from a 1/16 subsample), like hdr-analyze's
 # percentile peak estimator; it is never written.
-LETTERBOX_ROW_NITS = 1.0
+LETTERBOX_BLACK_CODE = 10  # non-black: code > 1% of 1023
+LETTERBOX_MIN_LIT = 0.10
+LETTERBOX_COLUMN_STEP = 10
 LETTERBOX_STEPS = 128
 CLL_PERCENTILE = 0.9999
 
@@ -425,14 +431,16 @@ def _letterbox_depths(height: int) -> list[int]:
     return sorted({(i * height) // (4 * steps) for i in range(steps + 1)})
 
 
-def _letterbox_rows(row_peak_sums: list[float], width: int) -> tuple[int, int]:
-    """(top, bottom) rows that stayed dark in every frame, counted in from each edge.
+def _letterbox_rows(row_peak_lit: list[int], sampled_width: int) -> tuple[int, int]:
+    """(top, bottom) rows that stayed black in every frame, counted in from each edge.
 
-    `row_peak_sums` is each row's largest nits sum over the job. A job with no lit row
-    has no picture to find bars around, so it returns (0, 0).
+    `row_peak_lit` is each row's largest count of non-black samples in one frame, out of
+    `sampled_width` samples per row. A job with no lit row has no picture to find bars
+    around, so it returns (0, 0).
     """
-    limit = LETTERBOX_ROW_NITS * width
-    dark = [peak <= limit for peak in row_peak_sums]
+    # ceil without math: scripts/probe_truehdr.py execs this source without the imports.
+    required = max(-int(-(LETTERBOX_MIN_LIT * sampled_width) // 1), 1)
+    dark = [lit < required for lit in row_peak_lit]
     if all(dark):
         return 0, 0
     top = dark.index(False)
@@ -455,18 +463,18 @@ def _percentile_code(hist: list[float], fraction: float) -> int:
     return len(hist) - 1
 
 
-def _light_level_summary(max_code: int, percentile_code: int, row_peak_sums: list[float],
-                         crop_falls: list[list[float]], width: int, nits: list[float]):
+def _light_level_summary(max_code: int, percentile_code: int, row_peak_lit: list[int],
+                         crop_falls: list[list[float]], sampled_width: int, nits: list[float]):
     """(MaxCLL, MaxFALL, MaxCLL p99.99, (top rows, bottom rows, height)) from the job's sums.
 
     `crop_falls[i][j]` is the brightest frame mean over rows [d[i], height - d[j]), with d
     from _letterbox_depths. MaxFALL takes the deepest candidate inside the detected bars.
     """
-    height = len(row_peak_sums)
+    height = len(row_peak_lit)
     if height == 0:
         return nits[max_code], 0.0, 0.0, (0, 0, 0)
     depths = _letterbox_depths(height)
-    top, bottom = _letterbox_rows(row_peak_sums, width)
+    top, bottom = _letterbox_rows(row_peak_lit, sampled_width)
     i = max(k for k, depth in enumerate(depths) if depth <= top)
     j = max(k for k, depth in enumerate(depths) if depth <= bottom)
     return nits[max_code], crop_falls[i][j], nits[percentile_code], (depths[i], depths[j], height)
@@ -475,9 +483,10 @@ def _light_level_summary(max_code: int, percentile_code: int, row_peak_sums: lis
 class _HdrLightLevels:
     """Running MaxCLL / MaxFALL of the encoded frames, kept on the GPU (no host syncs).
 
-    Per frame it keeps the brightest code, each row's largest nits sum, the brightest frame
-    mean of every candidate letterbox crop, and the largest per-frame percentile code. The crop
-    is chosen once, in `combine`, from the rows that stayed dark in every frame.
+    Per frame it keeps the brightest code, each row's largest count of non-black samples,
+    the brightest frame mean of every candidate letterbox crop, and the largest per-frame
+    percentile code. The crop is chosen once, in `combine`, from the rows that stayed black
+    in every frame.
     One instance per worker thread; the totals are combined after the threads finish,
     because four threads updating one tensor could lose updates.
     """
@@ -487,19 +496,19 @@ class _HdrLightLevels:
 
         self.table = _pq_nits_table(device)
         self.max_code = torch.zeros((), dtype=torch.int32, device=device)
-        self.row_peak_sums = None  # allocated at the first frame, when its size is known
+        self.row_peak_lit = None  # allocated at the first frame, when its size is known
 
     def _allocate(self, height: int, width: int) -> None:
         import torch
 
         device = self.table.device
         depths = _letterbox_depths(height)
-        self.width = width
+        self.sampled_width = len(range(0, width, LETTERBOX_COLUMN_STEP))
         self.starts = torch.tensor(depths, dtype=torch.int64, device=device)
         self.ends = torch.tensor([height - d for d in depths], dtype=torch.int64, device=device)
         rows = [[(height - top - bottom) * width for bottom in depths] for top in depths]
         self.areas = torch.tensor(rows, dtype=torch.float64, device=device)
-        self.row_peak_sums = torch.zeros(height, dtype=torch.float64, device=device)
+        self.row_peak_lit = torch.zeros(height, dtype=torch.int64, device=device)
         self.crop_falls = torch.zeros((len(depths), len(depths)), dtype=torch.float64, device=device)
         self.percentile_code = torch.zeros((), dtype=torch.int64, device=device)
 
@@ -508,11 +517,12 @@ class _HdrLightLevels:
         import torch
 
         brightest = torch.maximum(torch.maximum(red, green), blue)
-        if self.row_peak_sums is None:
+        if self.row_peak_lit is None:
             self._allocate(*brightest.shape)
         torch.maximum(self.max_code, brightest.amax(), out=self.max_code)
+        lit = (brightest[:, ::LETTERBOX_COLUMN_STEP] > LETTERBOX_BLACK_CODE).sum(dim=1)
+        torch.maximum(self.row_peak_lit, lit, out=self.row_peak_lit)
         rows = self.table[brightest].sum(dim=1).double()
-        torch.maximum(self.row_peak_sums, rows, out=self.row_peak_sums)
         csum = torch.cat([rows.new_zeros(1), rows.cumsum(0)])
         means = (csum[self.ends][None, :] - csum[self.starts][:, None]) / self.areas
         torch.maximum(self.crop_falls, means, out=self.crop_falls)
@@ -526,7 +536,7 @@ class _HdrLightLevels:
     @staticmethod
     def combine(levels: list["_HdrLightLevels"]):
         """(MaxCLL, MaxFALL, MaxCLL p99.99, (top, bottom, height)) in nits across threads."""
-        used = [level for level in levels if level.row_peak_sums is not None]
+        used = [level for level in levels if level.row_peak_lit is not None]
         if not used:
             return 0.0, 0.0, 0.0, (0, 0, 0)
         import torch
@@ -534,9 +544,9 @@ class _HdrLightLevels:
         return _light_level_summary(
             max(int(level.max_code) for level in used),
             max(int(level.percentile_code) for level in used),
-            torch.stack([level.row_peak_sums for level in used]).amax(0).tolist(),
+            torch.stack([level.row_peak_lit for level in used]).amax(0).tolist(),
             torch.stack([level.crop_falls for level in used]).amax(0).tolist(),
-            used[0].width, used[0].table.tolist(),
+            used[0].sampled_width, used[0].table.tolist(),
         )
 
 

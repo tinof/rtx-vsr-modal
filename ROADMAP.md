@@ -181,7 +181,8 @@ closed on 2026-12-14.
   as is were not taken.
 - **Decided 2026-12-16 (agent, recommended; owner may override):** the logged p99.99 is the
   largest per-frame 99.99th percentile (as `hdr-analyze`'s percentile estimator), not one pooled
-  over the whole job, which would hide short highlights; bars are one job-wide crop, not per frame.
+  over the whole job, which would hide short highlights; bars are one job-wide crop, not per frame,
+  with `hdr-analyze`'s non-black row rule (10% of samples above 1% signal) instead of a 1-nit mean.
 - [F6.2][desk] Exclude letterbox bars from the MaxFALL frame average and log the 99.99th-percentile
   MaxCLL beside the raw max in the light-level measurement (`rtx_vsr/video_gpu.py`,
   `rtx_vsr/video_segmented.py`, helpers in `rtx_vsr/hdr.py`), and update docs/HDR-AND-CONTAINERS.md

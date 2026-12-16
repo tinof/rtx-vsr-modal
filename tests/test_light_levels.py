@@ -1,7 +1,8 @@
 """Letterbox-aware MaxFALL and the logged MaxCLL p99.99 (F6.2), on synthetic frames.
 
-The GPU accumulator keeps per-row sums, per-crop frame means and a code histogram; these
-tests build those sums in plain Python from synthetic frames and check the pure helpers
+The GPU accumulator keeps per-row non-black counts, per-crop frame means and a per-frame
+percentile; these tests build those in plain Python from synthetic frames and check the
+pure helpers
 that turn them into the signalled and logged values. The torch path itself is compared
 with the same reference when torch is installed (not in CI).
 """
@@ -34,19 +35,28 @@ def _letterboxed_rows(height, top, bottom, active_nits, ramp=0.0):
     return rows
 
 
+def _sampled(width):
+    return len(range(0, width, 10))  # LETTERBOX_COLUMN_STEP
+
+
 def _job_sums(frames, width):
-    """Per-row peak sums and per-crop brightest frame means, as the accumulator keeps them.
+    """Per-row peak non-black counts and per-crop brightest frame means, as the accumulator
+    keeps them.
 
     Written from the definition (mean of rows [d_i, H - d_j) over all pixels), not from the
-    torch code: each frame is given as its row means, so a row sum is mean * width.
+    torch code. Each frame is a list of rows; a row is its nits mean, or (mean, fraction of
+    its sampled pixels that are non-black). A bare mean is fully non-black when above 0.
     """
     height = len(frames[0])
     depths = _letterbox_depths(height)
-    row_peaks = [0.0] * height
+    sampled = _sampled(width)
+    row_peaks = [0] * height
     crop_falls = [[0.0] * len(depths) for _ in depths]
     for frame in frames:
-        sums = [mean * width for mean in frame]
-        row_peaks = [max(a, b) for a, b in zip(row_peaks, sums)]
+        rows = [row if isinstance(row, tuple) else (row, 1.0 if row > 0 else 0.0) for row in frame]
+        lit = [round(fraction * sampled) for _, fraction in rows]
+        row_peaks = [max(a, b) for a, b in zip(row_peaks, lit)]
+        sums = [mean * width for mean, _ in rows]
         csum = [0.0, *accumulate(sums)]
         for i, top in enumerate(depths):
             for j, bottom in enumerate(depths):
@@ -58,7 +68,8 @@ def _job_sums(frames, width):
 
 def _summary(frames, width, max_code=900, percentile_code=0):
     row_peaks, crop_falls = _job_sums(frames, width)
-    return _light_level_summary(max_code, percentile_code, row_peaks, crop_falls, width, NITS)
+    return _light_level_summary(max_code, percentile_code, row_peaks, crop_falls,
+                                _sampled(width), NITS)
 
 
 def _subsampled_hist(height, width, pixels):
@@ -79,6 +90,7 @@ def test_letterboxed_239_frame_gives_active_area_average():
     frame = _letterboxed_rows(height, bar, bar, active_nits=200.0, ramp=0.5)
     active = frame[bar:height - bar]
     active_mean = sum(active) / len(active)
+    assert _sampled(width) == 39
 
     _, fall, _, area = _summary([frame], width)
 
@@ -114,15 +126,30 @@ def test_job_wide_bars_ignore_rows_that_are_dark_only_in_some_frames():
     assert fall == pytest.approx(120.0)
 
 
-def test_bar_noise_still_counts_and_a_lit_edge_row_stops_detection():
+def test_sparse_bar_noise_still_counts_and_a_lit_edge_row_stops_detection():
+    # hdr-analyze's rule: a row is picture once 10% of its samples are non-black
+    # (4 of 39 at 384 columns sampled every 10th).
+    sampled = _sampled(384)
+    bars = [0] * 28
+    noisy = [3] * 28  # 3 of 39 non-black samples: still a bar
+    picture = [sampled] * 160
+    assert _letterbox_rows(noisy + picture + bars, sampled) == (28, 28)
+    edge = [4] + [0] * 27  # 4 of 39 next to the picture (ringing): picture
+    assert _letterbox_rows(bars + picture + edge, sampled) == (28, 27)
+    assert _letterbox_rows([0] * 216, sampled) == (0, 0)
+
+
+def test_dark_picture_rows_are_not_cut_as_bars():
+    # A night sky at 0.01 nits in every frame is dark but not black: it stays picture,
+    # and the average is not inflated by dropping it.
     height, width, bar = 216, 384, 28
-    frame = _letterboxed_rows(height, bar, bar, active_nits=200.0)
-    frame[:bar] = [0.3] * bar  # lifted black in the top bar: still a bar
-    frame[height - bar] = 5.0  # edge ringing next to the picture: not a bar
+    frame = _letterboxed_rows(height, bar, bar, active_nits=100.0)
+    frame[bar:bar + 40] = [0.01] * 40
 
-    top, bottom = _letterbox_rows([mean * width for mean in frame], width)
+    _, fall, _, area = _summary([frame], width)
 
-    assert (top, bottom) == (bar, bar - 1)
+    assert area == (bar, bar, height)
+    assert fall == pytest.approx(sum(frame) / (height - 2 * bar))
 
 
 def test_one_sided_bar_and_bars_deeper_than_the_grid(capsys):
@@ -255,7 +282,7 @@ def test_probe_namespace_resolves_the_light_level_helpers():
     exec(probe_truehdr._helper_source()["source"], ns)  # noqa: S102
     frame = _letterboxed_rows(216, 28, 28, active_nits=200.0)
     row_peaks, crop_falls = _job_sums([frame], 384)
-    summary = ns["_light_level_summary"](900, 700, row_peaks, crop_falls, 384, NITS)
+    summary = ns["_light_level_summary"](900, 700, row_peaks, crop_falls, _sampled(384), NITS)
     assert summary == _summary([frame], 384, percentile_code=700)
 
 
@@ -283,8 +310,12 @@ def test_gpu_accumulator_matches_the_reference():
     cll, fall, p9999, area = _HdrLightLevels.combine(slots)
 
     table = slots[0].table.tolist()
+    sampled = _sampled(width)
     frames = [
-        [sum(table[c] for c in row) / width for row in codes.tolist()]
+        [
+            (sum(table[c] for c in row) / width, sum(c > 10 for c in row[::10]) / sampled)
+            for row in codes.tolist()
+        ]
         for codes in (first, second)
     ]
     _, ref_fall, _, ref_area = _summary(frames, width)
