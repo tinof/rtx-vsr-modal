@@ -420,7 +420,7 @@ failed.
 
 ### Uploading in parts
 
-Modal caps a web request at 4 GiB and 150 seconds, so one POST cannot carry a long video.
+Modal caps each upload request at 4 GiB and 150 seconds, so one POST cannot carry a long video.
 A caller can upload the file in parts and submit the upload id instead of `file`:
 
 1. `POST /uploads` with form fields `filename` and `size` (bytes, at most 64 GiB) returns 201
@@ -528,9 +528,10 @@ client ──upload──▶ api (CPU, FastAPI) ──spawn──▶ UpscaleWork
 - **Web tier (`api`).** A CPU-only FastAPI app, so GPU time is billed only while frames are
   being upscaled. It writes the upload to the `rtx-upscaler-jobs` Modal Volume through the
   Volume API, without mounting it, spawns the GPU job, and streams the finished file back.
-  One container handles up to 20 concurrent requests.
-- **Job queue.** Modal web endpoints time out after 150 seconds, and video jobs run far
-  longer. `POST /upscale` therefore returns a `call_id` at once, and `GET /result/{call_id}`
+  One container handles up to 20 concurrent requests. The web function has a one-hour
+  timeout so large result downloads can keep streaming after the response starts.
+- **Job queue.** Video jobs can exceed Modal's 150-second limit to start a response.
+  `POST /upscale` therefore returns a `call_id` at once, and `GET /result/{call_id}`
   returns 202 until the file is ready. A parts upload is joined by `run_from_upload`, a CPU
   function that then waits for the GPU job, so its `call_id` works the same way.
 - **GPU worker (`UpscaleWorker`).** Its `@modal.enter()` warms CUDA and probes the encoder once

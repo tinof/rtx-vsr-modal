@@ -566,7 +566,8 @@ async def run_from_upload(upload_id: str, job_id: str, input_name: str, params: 
 # API calls are atomic per file, so there is nothing to reload, commit, or serialize.
 @app.function(
     image=web_image,
-    timeout=900,
+    # Long result streams can exceed 15 minutes even after the response starts.
+    timeout=3600,
 )
 @modal.asgi_app(requires_proxy_auth=True)
 @modal.concurrent(max_inputs=20)
