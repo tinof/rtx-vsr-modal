@@ -1,8 +1,7 @@
 """The upload-in-parts routes and the Volume I/O behind them.
 
-Imported by the CPU tier only (`api` and `run_from_upload` in modal_app.py). Like the rest
-of the web tier it talks to the jobs Volume through its API and never mounts it (CLAUDE.md,
-"Volume handoff"). FastAPI is imported inside `add_upload_routes`, because the local client
+Only the single-input CPU joiner mounts the jobs Volume. The concurrent web routes
+use its API. FastAPI is imported inside `add_upload_routes`, because the local client
 venv has no FastAPI and `import modal_app` must keep working there.
 """
 
@@ -12,15 +11,20 @@ venv has no FastAPI and `import modal_app` must keep working there.
 
 import asyncio
 import json
+import shutil
 import tempfile
+import time
 import uuid
+from collections import deque
 from collections.abc import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
-from pathlib import Path
+from itertools import islice
 from typing import Any
 
 import modal
 
+from rtx_vsr.config import JOBS_DIR
 from rtx_vsr.uploads import (
     PART_SIZE,
     check_complete,
@@ -71,37 +75,49 @@ async def read_upload(volume: Any, upload_id: str) -> tuple[dict, dict[int, int]
 
 
 async def assemble_upload(volume: Any, upload_id: str, remote_input: str) -> int:
-    """Join the parts into `remote_input` on the Volume and drop the upload. Returns the size.
-
-    Runs in `run_from_upload`, not the web tier: joining several GB takes longer than a
-    web request may. The parts are read through the Volume API onto local disk (Modal's
-    per-container disk quota is 512 GiB) and uploaded back as one file.
-    """
-    try:
-        meta, listing = await read_upload(volume, upload_id)
-    except FileNotFoundError:
-        # A run restarted after preemption: the parts were joined and removed already.
-        try:
-            entries = await volume.listdir.aio(remote_input)
-        except (FileNotFoundError, modal.exception.NotFoundError):
-            entries = []
-        if entries:
-            return int(entries[0].size)
-        raise
-    size, part_size = int(meta["size"]), int(meta["part_size"])
-    check_complete(listing, size, part_size)
-    with tempfile.TemporaryDirectory(prefix="rtx-upload-") as scratch:
-        local = Path(scratch) / "input"
-        with local.open("wb") as out:
-            for index in range(part_count(size, part_size)):
-                async for chunk in volume.read_file.aio(part_path(upload_id, index)):
-                    out.write(chunk)
-        written = local.stat().st_size
+    """Publish a complete input before retiring the parts, even across preemption."""
+    if not valid_upload_id(upload_id):
+        raise FileNotFoundError(upload_id)
+    started = time.monotonic()
+    await volume.reload.aio()
+    target = JOBS_DIR / remote_input.lstrip("/")
+    source = JOBS_DIR / upload_dir(upload_id).lstrip("/")
+    if not target.is_file():
+        meta = json.loads((source / "meta.json").read_bytes())
+        size, part_size = int(meta["size"]), int(meta["part_size"])
+        listing = {
+            index: path.stat().st_size
+            for path in source.iterdir()
+            if (index := part_index(path.name)) is not None
+        }
+        check_complete(listing, size, part_size)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # Background commits can expose a partial copy. Only reuse the final name.
+        staging = target.with_name(".joining")
+        # Overlap mount reads, keeping at most four 128 MiB parts in memory.
+        # A single writer drains futures in index order even if reads finish out of order.
+        parts = iter(
+            JOBS_DIR / part_path(upload_id, i).lstrip("/")
+            for i in range(part_count(size, part_size))
+        )
+        with ThreadPoolExecutor(max_workers=4) as pool, staging.open("wb") as out:
+            pending = deque(pool.submit(part.read_bytes) for part in islice(parts, 4))
+            while pending:
+                with BytesIO(await asyncio.wrap_future(pending.popleft())) as stream:
+                    shutil.copyfileobj(stream, out, length=4 * 1024**2)
+                await asyncio.sleep(0)  # allow cancellation between parts
+                if (part := next(parts, None)) is not None:
+                    pending.append(pool.submit(part.read_bytes))
+        written = staging.stat().st_size
         if written != size:
             raise RuntimeError(f"Upload {upload_id} joined to {written} bytes, expected {size}.")
-        async with volume.batch_upload.aio() as batch:
-            batch.put_file(local, remote_input)
-    await remove_if_present(volume, upload_dir(upload_id))
+        staging.replace(target)
+        await volume.commit.aio()
+    if source.exists():
+        shutil.rmtree(source)
+        await volume.commit.aio()
+    size = target.stat().st_size
+    print(f"Upload {upload_id} ready: {size} bytes in {time.monotonic() - started:.2f}s")
     return size
 
 

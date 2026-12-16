@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import os
 import shutil
@@ -538,7 +539,9 @@ def _failure_detail(exc: BaseException) -> tuple[int, str]:
 # A parts upload is joined here, on a CPU container: a web request may last only 150 s, and
 # the GPU would idle while several GB are copied. The call then waits for the worker, so its
 # call id answers /status and /result exactly as a direct upload's call id does.
-@app.function(image=web_image, timeout=3 * 3600 + 1800)
+@app.function(
+    image=web_image, timeout=3 * 3600 + 1800, memory=2048, volumes={str(JOBS_DIR): jobs_volume}
+)
 async def run_from_upload(upload_id: str, job_id: str, input_name: str, params: dict) -> dict:
     remote_input = f"/{job_id}/input{Path(input_name).suffix or '.bin'}"
     # Drop the joined input when the worker dies without cleaning up (killed, timed out,
@@ -546,7 +549,13 @@ async def run_from_upload(upload_id: str, job_id: str, input_name: str, params: 
     try:
         await web_uploads.assemble_upload(jobs_volume, upload_id, remote_input)
         return await UpscaleWorker().run.remote.aio(job_id=job_id, input_name=input_name, **params)
-    except (Exception, modal.exception.InputCancellation):
+    except (Exception, modal.exception.InputCancellation, asyncio.CancelledError) as exc:
+        # Modal's async event loop tags SIGUSR1 user cancellations. SIGINT for a
+        # preemption cancels the task without a message before raising KeyboardInterrupt.
+        if isinstance(exc, asyncio.CancelledError) and exc.args != ("Input was cancelled by user",):
+            raise
+        shutil.rmtree(JOBS_DIR / job_id, ignore_errors=True)
+        await jobs_volume.commit.aio()
         await _cleanup_job_dir(job_id)
         raise
 
