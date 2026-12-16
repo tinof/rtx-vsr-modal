@@ -86,7 +86,7 @@ closed on 2026-12-14.
 9. **Dolby Vision Profile 8.1 handoff** (F8). Outcome: a TrueHDR MKV job can finish as a lossless
    Dolby Vision Profile 8.1 CM v4.0 MKV via `hdr-analyze` (`mkvdovi --peak-estimator percentile`)
    without a second re-encode. Gate: F8.3.
-10. **Deferred refinements** (F6, F7). Outcome: each has a decision. Gate: F6.3 passed and F7.1
+10. **Deferred refinements** (F7). Outcome: each has a decision. Gate: F6.3 passed and F7.1
     decided.
 
 ## Features and measurements
@@ -169,17 +169,6 @@ closed on 2026-12-14.
   `MODAL_WORKER_MAX_CONTAINERS=1`: two overlapping jobs both finish with outputs byte-identical to
   serial runs in the same container, and a default (`concurrency=1`) job is byte-identical to the
   pre-change deploy. Gate: those results in docs/PERF-HISTORY.md. Needs: F5.1.
-
-### F6: Letterbox-aware MaxFALL and robust MaxCLL
-
-- **Status:** Partial; F6.2 measures MaxFALL without letterbox bars and logs the per-frame
-  p99.99 MaxCLL (docs/ROADMAP_LOG.md); F6.3, the GPU round-trip on a 2.39:1 clip, is open.
-- **Decided 2026-12-14 (owner):** MaxFALL excludes letterbox bars; MaxCLL keeps the raw max as the
-  signalled value and the log also prints the 99.99th percentile. Signalling p99.99 and leaving it
-  as is were not taken.
-- [F6.3][owner][modal] HDR round-trip on a 2.39:1 clip, single-session and segmented: MaxFALL rises
-  by about 1.33x against the pre-change deploy, MaxCLL is unchanged and the log shows p99.99. Gate:
-  those results in docs/PERF-HISTORY.md. Needs: F6.2.
 
 ### F7: Truly interlaced sources
 

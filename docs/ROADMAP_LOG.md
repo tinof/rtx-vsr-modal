@@ -4,6 +4,28 @@ Closed steps and items of [`ROADMAP.md`](../ROADMAP.md), newest first. Each clos
 as `## <date>: <ID> <title> (PR #<n>)`, with its full text and the gate evidence. IDs listed here are
 never reused.
 
+## 2026-12-16: F6.3 HDR round-trip on a 2.39:1 clip (PR #30)
+
+- [F6.3][owner][modal] HDR round-trip on a 2.39:1 clip, single-session and segmented: MaxFALL rises
+  by about 1.33x against the pre-change deploy, MaxCLL is unchanged and the log shows p99.99. Gate:
+  those results in docs/PERF-HISTORY.md. Needs: F6.2.
+
+- **Resolution:** bench deploys of d046887 (before PR #29) and a15c2e2 (after) ran a 1080p clip cropped to 2.39:1 and padded back to 1080 with black bars, 2x `HIGHBITRATE_ULTRA` with `truehdr=on`, as a 12 s single-session and a 45 s segmented job; docs/PERF-HISTORY.md "Letterbox-aware MaxFALL on a GPU (F6.3)" has the table, and docs/HDR-AND-CONTAINERS.md now states the measured crop.
+- **Evidence:** MaxFALL 2.7 to 3.6 nits (1.33x) single-session and 8.3 to 11.1 nits (1.34x) segmented; MaxCLL 654.8 and 678.8 on both deploys; p99.99 387.1 and 620.3 logged; bars found 270 of 276 rows per edge at 2160. Outputs are the same size and differ only in the MaxFALL byte of each keyframe's CLL SEI. All four containers ran on 620.70.10 hosts. CodeRabbit: LGTM.
+
+### F6: Letterbox-aware MaxFALL and robust MaxCLL (moved from the roadmap)
+
+### F6: Letterbox-aware MaxFALL and robust MaxCLL
+
+- **Status:** Partial; F6.2 measures MaxFALL without letterbox bars and logs the per-frame
+  p99.99 MaxCLL (docs/ROADMAP_LOG.md); F6.3, the GPU round-trip on a 2.39:1 clip, is open.
+- **Decided 2026-12-14 (owner):** MaxFALL excludes letterbox bars; MaxCLL keeps the raw max as the
+  signalled value and the log also prints the 99.99th percentile. Signalling p99.99 and leaving it
+  as is were not taken.
+- [F6.3][owner][modal] HDR round-trip on a 2.39:1 clip, single-session and segmented: MaxFALL rises
+  by about 1.33x against the pre-change deploy, MaxCLL is unchanged and the log shows p99.99. Gate:
+  those results in docs/PERF-HISTORY.md. Needs: F6.2.
+
 ## 2026-12-16: F6.2 Letterbox-aware MaxFALL and logged p99.99 MaxCLL (PR #29)
 
 - [F6.2][desk] Exclude letterbox bars from the MaxFALL frame average and log the 99.99th-percentile
