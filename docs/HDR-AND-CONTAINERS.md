@@ -26,15 +26,17 @@ The preprocess pass keeps its own cached effect instance (`role="preprocess"` in
 
 ## HDR10 output (TrueHDR) and 10-bit sources
 
-`truehdr` turns SDR video into HDR10 via `nvvfx.TrueHDR` (`nvidia-vfx 0.2.0.0`, pinned 2026-10-04). Defaults mirror StaxRip/NVEncC (`--vpp-ngx-truehdr contrast=102,saturation=102,middlegray=46,maxluminance=680`, `--master-display`, `--max-cll`). Probed with `scripts/probe_truehdr.py`.
+`truehdr` turns SDR video into HDR10 via `nvvfx.TrueHDR` in `nvidia-vfx 0.2.1.0`. Defaults mirror StaxRip/NVEncC (`--vpp-ngx-truehdr contrast=102,saturation=102,middlegray=46,maxluminance=680`, `--master-display`, `--max-cll`). Use `scripts/probe_truehdr.py` to check the GPU path.
 
 - **Filter order: VSR first, then TrueHDR at output size.** VSR on TrueHDR's PQ output overshot bright edges from code 720 to 900 (~650 to 3200 nits). Never move TrueHDR ahead of VSR to save pixels.
 - **I/O and buffer lifecycle:**
-  - Input: `(3, H, W)` float in `[0, 1]`.
+  - TrueHDR takes packed `(H, W)` uint32 RGB10A2 from VSR on 10-bit jobs that reach the output size without an extra resize pass.
+  - The worker restores opaque alpha (3) on the packed input before TrueHDR.
+  - For 8-bit sources and hybrid resizing (a separate resize pass after VSR), TrueHDR takes `(3, H, W)` float RGB in `[0, 1]`.
   - Output: `(H, W)` uint32 RGB10A2 (R in bits 0-9, alpha 3), full-range 10-bit PQ in BT.2020 primaries (0 = black, white ≈ `maxluminance` nits).
   - Reuses an internal DLPack buffer: `.clone()` is mandatory.
-- **Warm-up sizing:** TrueHDR sizes itself on the first `run()`, not at `load()`. `_true_hdr()` runs a warm-up frame at output size before `CreateEncoder` to satisfy the error-8 rule.
-- **Stateless and thread-safe in our scheme.** Forward/backward frames matched; 4 threads (own effects, legacy stream, device-wide sync) matched a 1-thread reference on every P010 hash. Supported up to `8192x4320` (`MAX_HDR_OUTPUT_PIXELS`).
+- **Warm-up sizing:** TrueHDR sizes itself on the first `run()`. `_true_hdr()` warms the effect at the output size and input encoding before `CreateEncoder` to satisfy the error-8 rule.
+- **Threading and output limit.** With `nvidia-vfx 0.2.0.0`, forward and backward runs matched. Four threads with separate effects, the legacy stream, and device-wide synchronization matched a single-thread reference on every P010 hash. The output limit is `8192x4320` (`MAX_HDR_OUTPUT_PIXELS`).
 - **Performance and size:**
   - TrueHDR ~1 ms/4K frame; `_hdr10_to_p010` 1.2 ms including MaxCLL accumulation (1.7 ms with int64 planes; keep int32). The letterbox crop grid and the per-frame percentile on a 1/16-subsampled code histogram (F6.2) add about 10 small kernels per frame, with no cost that one run of each could separate from noise (PERF-HISTORY.md "Letterbox-aware MaxFALL on a GPU").
   - Single session: runs at SDR speed (34-37 fps, encoder-bound).
@@ -53,7 +55,7 @@ The preprocess pass keeps its own cached effect instance (`role="preprocess"` in
   - Log line: `HDR10 light levels: measured MaxCLL/MaxFALL c/d nits; written c'/d' (measured | explicit max_cll | static fallback); MaxCLL p99.99 p nits; MaxFALL excludes letterbox rows t top / b bottom of h.` Without bars the tail reads `MaxFALL over the full frame (no letterbox found).`
   - Note: dark drama clips measured MaxFALL 30-52 nits (before F6.2, with bars counted).
 - **Rejected with HTTP 400 (`HdrRequestError`):** image inputs, PQ/HLG sources, outputs above `8192x4320`, and the piped fallback (SDR-only; must never silently write SDR).
-- **10-bit SDR sources:** sources with >=10-bit `pix_fmt` decode through piped ffmpeg as `x2bgr10le` (exact RGB10A2 layout for `nvvfx`; in-process NVDEC only outputs 8-bit RGB). `input_size` selects RGB10A2 and is part of the effect cache key. `x2bgr10le` reads +0.5 codes high (0.12/255) vs rgb24 (`rgb48` reads 1-1.5 codes low). `DENOISE`/`DEBLUR` in RGB10A2 drop alpha=3, so `_upscale_rgb_batch` restores it before VSR. TrueHDR's model is 8-bit, so for HDR output the 10-bit gain is VSR precision only.
+- **10-bit SDR sources:** sources with >=10-bit `pix_fmt` decode through piped ffmpeg as `x2bgr10le` (exact RGB10A2 layout for `nvvfx`; in-process NVDEC only outputs 8-bit RGB). `input_size` selects RGB10A2 and is part of the effect cache key. `x2bgr10le` reads +0.5 codes high (0.12/255) vs rgb24 (`rgb48` reads 1-1.5 codes low). `DENOISE`/`DEBLUR` in RGB10A2 drop alpha=3, so `_upscale_rgb_batch` restores it before VSR. The worker also sets alpha to 3 on the cloned VSR output before packed TrueHDR input.
 
 ## Matroska output (`container=mkv`) and effect strength
 

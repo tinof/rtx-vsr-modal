@@ -111,7 +111,7 @@ class _VideoGpuMixin:
         pre = self._preprocess_effect(preprocess, in_width, in_height, ten_bit,
                                       preprocess_strength)
         # TrueHDR too: its warm-up run at the output size is part of the effect swap.
-        thdr = self._true_hdr(hdr, plan.output_width, plan.output_height) if hdr else None
+        thdr = self._true_hdr(hdr, plan, ten_bit) if hdr else None
         sei = hdr10_sei_nals(hdr) if hdr else b""
         levels = _HdrLightLevels("cuda") if hdr else None
 

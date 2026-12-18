@@ -130,7 +130,7 @@ class _VideoSegmentedMixin:
                                      strength=strength)
                 pre = self._preprocess_effect(preprocess, in_width, in_height, ten_bit,
                                               preprocess_strength)
-                thdr = self._true_hdr(hdr, plan.output_width, plan.output_height) if hdr else None
+                thdr = self._true_hdr(hdr, plan, ten_bit) if hdr else None
                 levels = _HdrLightLevels("cuda") if hdr else None
                 light_levels[slot] = levels
                 with stage_lock:

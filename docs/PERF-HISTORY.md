@@ -824,3 +824,47 @@ first in its container.
   percent from noise, so the cost is unmeasured but small.
 - This clip is dark (MaxFALL 3-11 nits), so the absolute values say nothing about films
   with bright scenes. Inputs and outputs: `/srv/data/rtx-vsr-sweep/f63/` on the dev host.
+
+## TrueHDR with nvidia-vfx 0.2.1.0 (2026-12-18)
+
+Three isolated Modal builds used RTX PRO 6000, driver 620.70.10, six CPU cores,
+24 GiB RAM and the default HIGHBITRATE_ULTRA and HEVC settings. The input was
+72 frames of 1080p24 10-bit H.264 SDR with AAC audio, moving testsrc2 patterns
+and a horizontal limited-range gray ramp across the top third. Output was 4K HDR10.
+The middle build changed only the wheel to separate its effect from the input change.
+
+| Wheel and TrueHDR input | Warm worker fps, two runs | Distinct ramp luma codes | Measured MaxCLL / MaxFALL (nits) |
+|---|---|---|---|
+| 0.2.0.0 float | 37.0, 36.1 | 395 | 678.8 / 230.5 |
+| 0.2.1.0 float | 36.8, 37.2 | 531 | 678.8 / 230.5 |
+| 0.2.1.0 RGB10A2 | 37.9, 34.3 | 538 | 678.8 / 230.5 |
+
+The count uses the first decoded luma row at y=300 in frame zero. Most of the
+change came from the wheel. Dithering and compression can also increase the
+count, so this test alone cannot establish a visible reduction in banding.
+All three packed runs produced byte-identical files. Warm throughput varied
+enough to obscure any small speed difference.
+
+The four-thread probe compared each thread's 60 P010 hashes with an unpatched
+single-thread reference on the staged clip. All 480 comparisons passed across
+the float and packed cases with the worker's DLPack patch and device-wide sync.
+Keep both safeguards. These tests cover the legacy stream only.
+For the same x2bgr10le input, peak PyTorch allocation in the four-thread probe
+was 2144.5 MiB with the old wheel and float handoff versus 2390.4 MiB with
+the new wheel and packed handoff. A repeat with an added alpha check peaked
+at 1517.0 MiB on the packed build. Thread scheduling and probe changes make
+the direction of the memory change inconclusive. This excludes NVENC and allocations outside
+PyTorch. Neither figure measures total worker VRAM.
+
+For the segmented comparison we looped the same clip to 792 frames with
+four keyframe-aligned segments and four NVENC sessions. The first packed
+trial ran at 33.9 fps. We repeated the test with fresh deployments of both
+versions, discarding the first run on each. Warm worker throughput including
+setup and join was 57.5 and 57.1 fps on the old wheel, 57.4 and 57.0 on the
+packed build. Encode alone ran at 72.8 and 74.5 versus 72.7 and 74.5 fps.
+The slower first trial did not repeat.
+
+At [Modal list prices](https://modal.com/pricing) on the test date, the GPU,
+six CPU cores and 24 GiB cost an estimated $0.00107388 per second together.
+Both warm builds cost about $0.019 per 1,000 frames at those worker rates,
+excluding cold starts, idle time, storage and transfer.

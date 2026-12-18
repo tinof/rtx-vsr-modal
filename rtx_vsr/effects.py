@@ -19,6 +19,32 @@ from rtx_vsr.hdr import (
 )
 
 
+def _run_true_hdr(effect, rgb, packed=None):
+    """Convert post-VSR SDR to HDR10 and return the packed frame and integrity stats."""
+    import torch
+
+    if packed is None:
+        hdr_input = rgb.contiguous()
+    else:
+        # Restore opaque alpha on the owned VSR clone, leaving the RGB codes intact.
+        hdr_input = packed.contiguous()
+        words = hdr_input.view(torch.int32)
+        words |= RGB10A2_ALPHA
+    # TrueHDR reuses its DLPack output buffer like VSR.
+    hdr_frame = torch.from_dlpack(effect.run(hdr_input).image).clone()
+    if hdr_frame.shape != rgb.shape[1:]:
+        raise OutputIntegrityError(
+            f"TrueHDR returned {tuple(hdr_frame.shape)} for a {tuple(rgb.shape[1:])} frame."
+        )
+    # Check on a 1/16 subsample. Every full-frame pass costs GPU time the four
+    # segment threads' device-wide syncs must wait on.
+    sample = hdr_frame[::4, ::4]
+    stats = _integrity_stats(
+        rgb[:, ::4, ::4], _unpack_rgb10a2(sample), valid=_rgb10a2_alpha_ok(sample),
+    )
+    return hdr_frame, stats
+
+
 class _EffectsMixin:
     def _close_sr(self) -> None:
         # VideoSuperRes exposes its lifecycle as a context manager, so release it that way.
@@ -101,35 +127,46 @@ class _EffectsMixin:
             strength=strength,
         )
 
-    def _true_hdr(self, hdr: HdrSettings, output_width: int, output_height: int):
+    def _true_hdr(self, hdr: HdrSettings, plan: PlannedDimensions, ten_bit: bool):
         """This thread's TrueHDR effect for `hdr`, warmed up at the output size.
 
         Cached per thread like the VSR effects (an effect is not reentrant and reuses its
         DLPack output buffer). TrueHDR infers its size on the first run(), not at load(),
         so a warm-up run at the job's output size happens here -- before CreateEncoder,
         the same ordering that fixed error 8 after an effect changed size (see
-        _upscale_video_gpu). Any change of settings or size rebuilds the effect (load is
-        ~0.3 s): reusing one effect across output sizes was never probed.
+        _upscale_video_gpu). Changes to settings, size or input encoding rebuild the
+        effect. Hybrid resizing uses planar float input.
         """
         import nvvfx
         import torch
 
-        key = (hdr, output_width, output_height)
+        output_width, output_height = plan.output_width, plan.output_height
+        packed_input = ten_bit and not plan.is_hybrid
+        key = (hdr, output_width, output_height, packed_input)
         cache_key = (threading.get_ident(), "truehdr")
         cached = self._sr_cache.get(cache_key)
         if cached is not None and cached[0] == key:
             return cached[1]
         if cached is not None:
+            del self._sr_cache[cache_key]
             with contextlib.suppress(Exception):
                 cached[1].close()
         with self._sr_lock:
             stack = self._sr_stacks.setdefault(cache_key[0], contextlib.ExitStack())
+        options = {}
+        if packed_input:
+            options["input_encoding"] = nvvfx.TrueHDR.ImageEncoding.RGB10A2
         effect = stack.enter_context(nvvfx.TrueHDR(
             contrast=hdr.contrast, saturation=hdr.saturation, middle_gray=hdr.middle_gray,
             luminance=hdr.luminance, debanding_off=0 if hdr.debanding else 1,
+            **options,
         ))
         effect.load()
-        warm = torch.zeros((3, output_height, output_width), dtype=torch.float32, device="cuda")
+        if packed_input:
+            warm = torch.full((output_height, output_width), RGB10A2_ALPHA,
+                              dtype=torch.int32, device="cuda").view(torch.uint32)
+        else:
+            warm = torch.zeros((3, output_height, output_width), dtype=torch.float32, device="cuda")
         warmed = torch.from_dlpack(effect.run(warm).image).clone()
         torch.cuda.synchronize()
         if tuple(warmed.shape) != (output_height, output_width):
@@ -145,7 +182,8 @@ class _EffectsMixin:
 
         Frames are (H,W,3) uint8 (host arrays, or CUDA tensors from in-process NVDEC), or
         (H,W) int32 host arrays of x2bgr10le words for 10-bit sources, which run the
-        effects in RGB10A2 and come back as float with 10-bit precision.
+        effects in RGB10A2. When TrueHDR follows VSR directly, it consumes those words
+        with alpha set to 3. Hybrid interpolation uses the unpacked float RGB.
 
         Returns (H,W,3) float [0,1] CUDA tensors (keep_on_gpu) or uint8 arrays -- or,
         when `hdr` (a TrueHDR effect) is given, (H,W) uint32 RGB10A2 CUDA tensors of
@@ -156,6 +194,7 @@ class _EffectsMixin:
         import torch.nn.functional as F
 
         ten_bit = rgb_frames[0].ndim == 2
+        packed_hdr = hdr is not None and ten_bit and not plan.is_hybrid
         if ten_bit:
             # x2bgr10le words are nvvfx's RGB10A2 layout; set the alpha bits it expects
             # (swscale writes 3 already, but the effect must never see anything else).
@@ -205,6 +244,7 @@ class _EffectsMixin:
             # The NVIDIA VFX SDK reuses its internal DLPack output buffer on the next call.
             # We must explicitly clone the tensor to PyTorch memory before subsequent SDK operations.
             sr_tensor = torch.from_dlpack(dlpack_out).clone()
+            sr_packed = sr_tensor if packed_hdr else None
             if ten_bit:
                 inp_frame = _unpack_rgb10a2(inp_frame)
                 sr_tensor = _unpack_rgb10a2(sr_tensor)
@@ -224,25 +264,14 @@ class _EffectsMixin:
             else:
                 out_tensor = sr_tensor
 
-            out_clamped = out_tensor.clamp(0.0, 1.0)
+            # Unpacked RGB10A2 is already bounded. Keep the cloned packed VSR surface
+            # for TrueHDR while using the float channels for integrity statistics.
+            out_clamped = out_tensor if packed_hdr else out_tensor.clamp(0.0, 1.0)
             if hdr is not None:
                 # SDR -> HDR10 at output size, after VSR: the order NVEncC uses. VSR run on
                 # PQ data instead overshot highlights (code 720 -> 900, ~650 -> 3200 nits).
-                # TrueHDR reuses its DLPack output buffer like VSR, so the clone is
-                # mandatory here too.
-                hdr_frame = torch.from_dlpack(hdr.run(out_clamped.contiguous()).image).clone()
-                if hdr_frame.shape != out_clamped.shape[1:]:
-                    raise OutputIntegrityError(
-                        f"TrueHDR returned {tuple(hdr_frame.shape)} for a "
-                        f"{tuple(out_clamped.shape[1:])} frame."
-                    )
-                # Checked on a 1/16 subsample: a collapsed channel or a wrong word layout
-                # shows in any 4x4 grid, and every full-frame pass here is GPU time that the
-                # four segment threads' device-wide syncs all wait on.
-                sample = hdr_frame[::4, ::4]
-                stats.append(_integrity_stats(
-                    out_clamped[:, ::4, ::4], _unpack_rgb10a2(sample), valid=_rgb10a2_alpha_ok(sample),
-                ))
+                hdr_frame, hdr_stats = _run_true_hdr(hdr, out_clamped, sr_packed)
+                stats.append(hdr_stats)
                 stages += "+TrueHDR"
             _check_frame_integrity(torch.cat(stats), plan.sr_width, plan.sr_height, stages)
 

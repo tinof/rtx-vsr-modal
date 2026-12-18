@@ -55,8 +55,20 @@ For GPU/SDK questions (library load, encoder support, preset throughput, stream 
 | `probe_nvdec_interlace.py` | Re-testing whether in-process NVDEC still deinterlaces interlace-flagged PsF input. |
 | `probe_stages.py` | Per-stage timing: VSR, encode per preset, serial vs overlapped, N NVENC sessions (one encoder per container). |
 | `probe_parallel_encode.py` | Multi-session NVENC scaling, stream schemes (`:hash` exact P010 checksums), segment joins, error-8 rates, segmented prototype (`PROBE_VFX=0.1.0.1` tests old wheel). |
-| `probe_truehdr.py` | TrueHDR & RGB10A2 API, statelessness, 4-thread hashes, size limits, `_hdr10_to_p010` vs float64, SEI/remux, 10-bit decode/preprocess (passes `modal_app` helpers via `inspect`). |
+| `probe_truehdr.py` | TrueHDR & RGB10A2 API, statelessness, planar and packed 4-thread hashes, size limits, `_hdr10_to_p010` vs float64, SEI/remux, 10-bit decode/preprocess (passes `modal_app` helpers via `inspect`). |
 | `probe_encoder_quality.py` | Encoder settings vs lossless reference scored locally with VMAF 4K (one encoder per container). |
+
+Run the TrueHDR thread checks on the staged clip:
+
+```bash
+.venv/bin/modal run scripts/probe_truehdr.py --cases threads,packed
+```
+
+`threads` uses separate floating-point RGB planes. `packed` passes RGB10A2 from VSR to TrueHDR.
+Select `packed` explicitly with `--cases` to run it.
+Each case compares 60 P010 encoder-input hashes per thread across four threads against its own single-thread reference.
+The command fails if a threaded run is incomplete, its hashes differ, or output alpha bits are invalid.
+An unknown case also makes the command fail.
 
 ## Direct worker round-trip without proxy tokens
 
