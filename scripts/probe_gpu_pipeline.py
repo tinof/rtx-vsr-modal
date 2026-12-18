@@ -131,7 +131,8 @@ def probe_rate_control() -> None:
     print(f"decoded {len(rgb_frames)} real frames at {width}x{height}\n")
 
     def to_p010(rgb: "torch.Tensor") -> "torch.Tensor":
-        r, g, b = (rgb[..., i].float() for i in range(3))
+        rgb_255 = rgb.float().mul(255.0 / torch.iinfo(rgb.dtype).max)
+        r, g, b = rgb_255.unbind(dim=-1)
         y = 0.2126 * r + 0.7152 * g + 0.0722 * b
         u = (b - y) / 1.8556
         v = (r - y) / 1.5748

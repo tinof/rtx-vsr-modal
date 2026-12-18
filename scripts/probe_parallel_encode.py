@@ -111,6 +111,13 @@ STREAM_MODES = ("s1", "s2", "s3", "s4", "s1v", "s1e", "s1d", "s1L", "s0", "sb1",
 HELD_MODES = ("s1", "s1v", "s1e", "s1d", "s1L", "s0")
 
 
+def _normalized_rgb(frame):
+    import torch
+
+    # Main 10 RGB is expanded to the full uint16 range by NVDEC.
+    return frame.permute(2, 0, 1).float().div(torch.iinfo(frame.dtype).max).contiguous()
+
+
 def _run_case(name: str) -> str:  # noqa: PLR0915 -- E1.5
     import contextlib
     import hashlib
@@ -224,10 +231,10 @@ def _run_case(name: str) -> str:  # noqa: PLR0915 -- E1.5
         sr.load()
         return sr
 
-    def vsr_frame(sr, rgb_u8, stream_ptr=0, non_blocking=False, device_sync=False, lock=None,
+    def vsr_frame(sr, rgb, stream_ptr=0, non_blocking=False, device_sync=False, lock=None,
                   split=None, pending=None):
         """_upscale_rgb_batch for one frame, incl. integrity checks."""
-        x = rgb_u8.permute(2, 0, 1).float().div(255.0).contiguous()
+        x = _normalized_rgb(rgb)
         if split == "legacy":
             # nvvfx entirely on the legacy default stream, as in production, but joined to
             # this worker's stream S with events instead of a device-wide host sync.
@@ -568,12 +575,12 @@ def _run_case(name: str) -> str:  # noqa: PLR0915 -- E1.5
         src = gpu_frames(N)
         # Bicubic 4K versions of the real frames: cheap, and lets us match decoded frames
         # back to their source index.
-        up = [to_p010(F.interpolate(f.permute(2, 0, 1)[None].float().div(255), size=(H, W),
+        up = [to_p010(F.interpolate(_normalized_rgb(f)[None], size=(H, W),
                                     mode="bicubic", align_corners=False)[0].movedim(0, -1).clamp(0, 1))
               for f in src]
         torch.cuda.synchronize()
-        thumbs = np.stack([F.interpolate(f.permute(2, 0, 1)[None].float(), size=(90, 160), mode="area")[0]
-                           .mean(0).cpu().numpy() for f in src])
+        thumbs = np.stack([F.interpolate(_normalized_rgb(f)[None], size=(90, 160), mode="area")[0]
+                           .mean(0).mul(255.0).cpu().numpy() for f in src])
         seg_len = [100, 100, 100]
         encs = [make_encoder()[0] for _ in range(k)]
         sps = {bytes(e.GetSequenceParams()) for e in encs}

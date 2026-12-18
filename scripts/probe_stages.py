@@ -48,6 +48,13 @@ ENC = {
 }
 
 
+def _normalized_rgb(frame):
+    import torch
+
+    # Main 10 RGB is expanded to the full uint16 range by NVDEC.
+    return frame.permute(2, 0, 1).float().div(torch.iinfo(frame.dtype).max).contiguous()
+
+
 @app.function(gpu="RTX-PRO-6000", cpu=6, memory=24576, timeout=1800,
               volumes={"/jobs": vol}, single_use_containers=True)
 def case(name: str, enc_key: str | None) -> str:  # noqa: PLR0915 -- E1.9
@@ -63,7 +70,7 @@ def case(name: str, enc_key: str | None) -> str:  # noqa: PLR0915 -- E1.9
     orig = torch.Tensor.__dlpack__
     torch.Tensor.__dlpack__ = lambda self, *a, **k: orig(self)
 
-    # --- inputs: N decoded frames resident on the GPU (uint8 HWC) ---------------
+    # --- inputs: N decoded frames resident on the GPU (integer HWC) ---------------
     demux = nvc.CreateDemuxer(filename=CLIP)
     dec = nvc.CreateDecoder(gpuid=0, codec=demux.GetNvCodecId(), usedevicememory=1,
                             outputColorType=nvc.OutputColorType.RGB)
@@ -81,8 +88,8 @@ def case(name: str, enc_key: str | None) -> str:  # noqa: PLR0915 -- E1.9
     sr.output_width, sr.output_height = 3840, 2160
     sr.load()
 
-    def vsr(rgb_u8):
-        x = rgb_u8.permute(2, 0, 1).float().div(255.0).contiguous()
+    def vsr(rgb):
+        x = _normalized_rgb(rgb)
         out = torch.from_dlpack(sr.run(x).image).clone()
         return out.movedim(0, -1).clamp(0.0, 1.0)
 
@@ -145,18 +152,19 @@ def case(name: str, enc_key: str | None) -> str:  # noqa: PLR0915 -- E1.9
 
     elif name == "upload":
         cur, new = [], []
+        rgb_max = torch.iinfo(frames[0].dtype).max
         for h in host_frames:  # production's woven-path input conversion
             t = time.perf_counter()
-            _ = torch.from_numpy(h).float().div(255.0).cuda().permute(2, 0, 1).contiguous()
+            _ = torch.from_numpy(h).float().div(rgb_max).cuda().permute(2, 0, 1).contiguous()
             torch.cuda.synchronize(); cur.append((time.perf_counter() - t) * 1e3)
-        pinned = torch.empty((1080, 1920, 3), dtype=torch.uint8).pin_memory()
+        pinned = torch.empty(frames[0].shape, dtype=frames[0].dtype).pin_memory()
         for h in host_frames:
             t = time.perf_counter()
             pinned.numpy()[:] = h
-            _ = pinned.cuda(non_blocking=True).permute(2, 0, 1).float().div(255.0).contiguous()
+            _ = _normalized_rgb(pinned.cuda(non_blocking=True))
             torch.cuda.synchronize(); new.append((time.perf_counter() - t) * 1e3)
         lines += [f"host frame -> GPU, current (CPU float, pageable): {ms(cur)}",
-                  f"host frame -> GPU, uint8 pinned + GPU float:      {ms(new)}"]
+                  f"host frame -> GPU, integer pinned + GPU float:      {ms(new)}"]
 
     elif name == "encode":
         surfaces = [to_p010(vsr(f)) for f in frames[:60]]

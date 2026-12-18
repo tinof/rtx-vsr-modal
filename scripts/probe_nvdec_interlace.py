@@ -58,7 +58,7 @@ def probe() -> str:
     lines = [f"frames: nvdec={len(got)} ffmpeg={len(ref)} compared={n}"]
     even, odd, big_e, big_o, vdet_n, vdet_f = [], [], [], [], [], []
     for i in range(n):
-        a = got[i].astype(np.float32).mean(2)
+        a = got[i].astype(np.float32).mean(2) * (255.0 / np.iinfo(got[i].dtype).max)
         b = ref[i].astype(np.float32).mean(2)
         d = np.abs(a - b)
         even.append(d[0::2].mean()); odd.append(d[1::2].mean())
