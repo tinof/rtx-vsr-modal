@@ -300,9 +300,10 @@ an untagged stream. A source mkvmerge cannot read is rejected with `400` before 
 
 ### 10-bit sources
 
-10-bit SDR sources (for example `yuv420p10le` HEVC) are decoded as packed 10-bit RGB, and
-VSR and any preprocess pass run in the SDK's 10-bit mode, so the extra precision reaches the
-model. 8-bit sources are unaffected.
+The worker decodes 10-bit SDR sources such as `yuv420p10le` HEVC as packed 10-bit RGB.
+VSR and any preprocessing pass use the SDK's 10-bit mode.
+When VSR produces the final frame size, it can pass the packed frame directly to TrueHDR.
+TrueHDR takes floating-point RGB for 8-bit sources and for frames that need an extra resize after VSR.
 
 ### Interlace-flagged sources
 

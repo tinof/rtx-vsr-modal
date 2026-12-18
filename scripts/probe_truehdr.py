@@ -5,12 +5,13 @@ entrypoint reads their source with `inspect` and each case execs it, so the prob
 never drift from the production code. Frames come from the staged clip.
 
 Cases (one single-use container each; only `encode` creates an encoder):
-  api        TrueHDR/VSR 0.2.0.0 API surface: tunable setters, RGB10A2 for VSR and the
+  api        TrueHDR/VSR 0.2.1.0 API surface: tunable setters, RGB10A2 for VSR and the
              DENOISE/DEBLUR preprocess, per-stage timing at 4K.
   stateless  Same frames through TrueHDR forwards and backwards: equal per-frame hashes
              means no temporal state, so segment assignment cannot change the output.
   threads    Four threads (own VSR + TrueHDR each, legacy stream, device-wide sync as in
              production) against a one-thread reference: exact P010 hashes.
+  packed     As threads, with RGB10A2 from VSR to TrueHDR and the encoder DLPack patch.
   sizes      TrueHDR at 2880x1620, 3840x2160, 7680x4320 and 8192x4320: alpha, finite,
              channel means against the 4K result (the 16K VSR blue-channel trap).
   math       _hdr10_to_p010 against a float64 numpy reference on a real TrueHDR frame.
@@ -58,7 +59,7 @@ image = (
         "cp /opt/ffmpeg/bin/ffmpeg /opt/ffmpeg/bin/ffprobe /usr/local/bin/",
         "rm -rf /tmp/ff.tar.xz /opt/ffmpeg",
     )
-    .uv_pip_install("numpy==2.5.2", "torch==2.13.0", "nvidia-vfx==0.2.0.0", "PyNvVideoCodec==2.2.3")
+    .uv_pip_install("numpy==2.5.2", "torch==2.13.0", "nvidia-vfx==0.2.1.0", "PyNvVideoCodec==2.2.3")
 )
 app = modal.App("rtx-probe-truehdr", image=image)
 vol = modal.Volume.from_name("rtx-upscaler-jobs")
@@ -152,7 +153,7 @@ def case(name: str, ctx: dict) -> str:  # noqa: PLR0915 -- E1.6
         return frames
 
     def to_float(buf):
-        arr = np.frombuffer(buf, np.uint8).reshape(1080, 1920, 3)
+        arr = np.frombuffer(buf, np.uint8).reshape(1080, 1920, 3).copy()
         return torch.from_numpy(arr).cuda().permute(2, 0, 1).float().div(255.0).contiguous()
 
     def vsr(quality="HIGHBITRATE_ULTRA", w=3840, h=2160, encoding=None, in_size=None):
@@ -164,9 +165,9 @@ def case(name: str, ctx: dict) -> str:  # noqa: PLR0915 -- E1.6
         sr.load()
         return sr
 
-    def truehdr(debanding_off=0):
+    def truehdr(debanding_off=0, **options):
         t = nvvfx.TrueHDR(contrast=contrast, saturation=saturation, middle_gray=middle_gray,
-                          luminance=luminance, debanding_off=debanding_off)
+                          luminance=luminance, debanding_off=debanding_off, **options)
         t.load()
         return t
 
@@ -243,21 +244,45 @@ def case(name: str, ctx: dict) -> str:  # noqa: PLR0915 -- E1.6
             fresh = truehdr()
             p(f"fresh instance frame0 equal: {md5(run_hdr(fresh, ups[0])) == forward[0]}")
 
-        elif name == "threads":
-            raw = decode(60)
+        elif name in {"threads", "packed"}:
+            packed_input = name == "packed"
+            raw = decode(60, "x2bgr10le" if packed_input else "rgb24")
+            if len(raw) != 60:
+                raise RuntimeError(f"Expected 60 frames, decoded {len(raw)}")
+            torch.cuda.reset_peak_memory_stats()
             # Production order: per thread its own effects, legacy stream, a device-wide
             # sync before each "Encode" (here: hashing the P010 surface).
             def pipeline(results: list, barrier) -> None:
-                sr, t = vsr(), truehdr()
+                if packed_input:
+                    sr = vsr(encoding=nvvfx.VideoSuperRes.ImageEncoding.RGB10A2, in_size=(1920, 1080))
+                    t = truehdr(input_encoding=nvvfx.TrueHDR.ImageEncoding.RGB10A2)
+                else:
+                    sr, t = vsr(), truehdr()
                 if barrier is not None:
-                    barrier.wait()
+                    barrier.wait(timeout=90)
                 for buf in raw:
-                    p010 = hdr10_to_p010(run_hdr(t, run_sr(sr, to_float(buf))))
+                    if packed_input:
+                        arr = np.frombuffer(buf, "<i4").reshape(1080, 1920).copy()
+                        x = (torch.from_numpy(arr).cuda() | ns["RGB10A2_ALPHA"]).view(torch.uint32)
+                        words = run_sr(sr, x).view(torch.int32) | ns["RGB10A2_ALPHA"]
+                        hdr = torch.from_dlpack(t.run(words.view(torch.uint32).contiguous()).image).clone()
+                    else:
+                        hdr = run_hdr(t, run_sr(sr, to_float(buf)))
+                    if hdr.shape != (2160, 3840) or hdr.dtype != torch.uint32:
+                        raise RuntimeError(f"Unexpected TrueHDR surface: {hdr.shape} {hdr.dtype}")
+                    # P010 conversion discards alpha, so matching hashes alone cannot check it.
+                    valid = alpha_ok(hdr[::4, ::4])
+                    p010 = hdr10_to_p010(hdr)
                     torch.cuda.synchronize()
+                    if not bool(valid):
+                        raise RuntimeError("TrueHDR returned invalid RGB10A2 alpha")
                     results.append(md5(p010))
 
             reference: list = []
             pipeline(reference, None)
+            # Compare the native protocol above with the worker's encoder patch.
+            original = torch.Tensor.__dlpack__
+            torch.Tensor.__dlpack__ = lambda self, *a, **k: original(self)
             outs = [[] for _ in range(4)]
             barrier = threading.Barrier(4)
             threads = [threading.Thread(target=pipeline, args=(outs[i], barrier)) for i in range(4)]
@@ -267,9 +292,14 @@ def case(name: str, ctx: dict) -> str:  # noqa: PLR0915 -- E1.6
             for th in threads:
                 th.join()
             elapsed = time.perf_counter() - started
+            torch.Tensor.__dlpack__ = original
+            p(f"Peak torch allocation: {torch.cuda.max_memory_allocated() / 2**20:.1f} MiB")
             for i, out in enumerate(outs):
                 p(f"thread {i}: {sum(a == b for a, b in zip(out, reference))}/{len(reference)} equal to reference")
             p(f"4 threads: {4 * len(raw) / elapsed:.1f} frames/s (VSR + TrueHDR + P010, no encoder)")
+
+            if any(out != reference for out in outs):
+                raise RuntimeError("Threaded P010 mismatch or incomplete run")
 
         elif name == "sizes":
             x = to_float(decode(1)[0])
@@ -594,7 +624,7 @@ def case(name: str, ctx: dict) -> str:  # noqa: PLR0915 -- E1.6
                   f"ref Y range {ry.min()}..{ry.max()} std {ry.std():.1f}")
             torch.Tensor.__dlpack__ = original
         else:
-            p("unknown case")
+            raise ValueError(f"Unknown probe case: {name}")
     except Exception:  # noqa: BLE001
         p("FAILED:\n" + traceback.format_exc())
     return "\n".join(f"[{name}] {line}" for line in lines)
@@ -604,5 +634,11 @@ def case(name: str, ctx: dict) -> str:  # noqa: PLR0915 -- E1.6
 def main(cases: str = "api,stateless,threads,sizes,math,encode,tenbit") -> None:
     ctx = _helper_source()
     calls = [(c, case.spawn(c, ctx)) for c in cases.split(",")]
+    failures = []
     for c, call in calls:
-        print(f"\n===== {c} =====\n{call.get()}")
+        report = call.get()
+        print(f"\n===== {c} =====\n{report}")
+        if f"[{c}] FAILED:" in report:
+            failures.append(c)
+    if failures:
+        raise RuntimeError(f"Failed probes: {failures}")

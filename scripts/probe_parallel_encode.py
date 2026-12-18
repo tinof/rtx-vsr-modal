@@ -64,8 +64,8 @@ import os
 
 import modal
 
-# Production pins nvidia-vfx 0.2.0.0 (VFX SDK 1.3.0.0); PROBE_VFX=0.1.0.1 re-tests the old wheel.
-VFX_VERSION = os.environ.get("PROBE_VFX", "0.2.0.0")
+# Production pins nvidia-vfx 0.2.1.0 (VFX SDK 1.3.1.0); PROBE_VFX=0.1.0.1 re-tests the old wheel.
+VFX_VERSION = os.environ.get("PROBE_VFX", "0.2.1.0")
 DRIVER_VERSION = "580.95.05"
 DRIVER_RUN_URL = (
     f"https://us.download.nvidia.com/XFree86/Linux-x86_64/{DRIVER_VERSION}"
