@@ -65,8 +65,10 @@ Run the TrueHDR thread checks on the staged clip:
 ```
 
 `threads` uses separate floating-point RGB planes. `packed` passes RGB10A2 from VSR to TrueHDR.
-Each case compares the P010 encoder-input hashes from four threads against its own single-thread reference.
-The command fails if a threaded run is incomplete or its hashes differ.
+Select `packed` explicitly with `--cases` to run it.
+Each case compares 60 P010 encoder-input hashes per thread across four threads against its own single-thread reference.
+The command fails if a threaded run is incomplete, its hashes differ, or output alpha bits are invalid.
+An unknown case also makes the command fail.
 
 ## Direct worker round-trip without proxy tokens
 
