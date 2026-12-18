@@ -94,7 +94,7 @@ image = (
         "cp /opt/ffmpeg/bin/ffmpeg /opt/ffmpeg/bin/ffprobe /usr/local/bin/",
         "rm -rf /tmp/ff.tar.xz /opt/ffmpeg",
     )
-    .uv_pip_install("numpy==2.5.2", "torch==2.13.0", f"nvidia-vfx=={VFX_VERSION}", "PyNvVideoCodec==2.2.3",
+    .uv_pip_install("numpy==2.5.2", "torch==2.13.0", f"nvidia-vfx=={VFX_VERSION}", "PyNvVideoCodec==3.0.0",
                     extra_index_url="https://pypi.nvidia.com")
 )
 app = modal.App("rtx-probe-parallel", image=image)

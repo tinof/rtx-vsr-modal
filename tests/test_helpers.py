@@ -374,3 +374,19 @@ def test_hevc_level_respects_configured_level_or_empty(monkeypatch):
     monkeypatch.setattr(codecs, "NVENC_LEVEL", "5.0")
     assert _hevc_level(3840, 2160) == "5.0"
     assert _hevc_level(7680, 4320) is None
+
+
+def test_encoder_qp_weights_packets_across_sessions():
+    first, second = codecs._EncoderStats(), codecs._EncoderStats()
+    first.record({"stats": {"frameAvgQP": 0}})
+    first.record({"stats": {"frameAvgQP": 24}})
+    second.record({"stats": {"frameAvgQP": 51}})
+    assert codecs._EncoderStats.summary([first, second], 3) == "mean QP=25.00"
+
+
+@pytest.mark.parametrize("stats", [None, {}, {"frameAvgQP": -1}, {"frameAvgQP": 255}])
+def test_encoder_qp_does_not_report_partial_average(stats):
+    session = codecs._EncoderStats()
+    session.record({"stats": {"frameAvgQP": 20}})
+    session.record({"stats": stats})
+    assert session.summary([session], 2) == "mean QP unavailable (1/2 frames)"

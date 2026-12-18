@@ -55,7 +55,7 @@ The preprocess pass keeps its own cached effect instance (`role="preprocess"` in
   - Log line: `HDR10 light levels: measured MaxCLL/MaxFALL c/d nits; written c'/d' (measured | explicit max_cll | static fallback); MaxCLL p99.99 p nits; MaxFALL excludes letterbox rows t top / b bottom of h.` Without bars the tail reads `MaxFALL over the full frame (no letterbox found).`
   - Note: dark drama clips measured MaxFALL 30-52 nits (before F6.2, with bars counted).
 - **Rejected with HTTP 400 (`HdrRequestError`):** image inputs, PQ/HLG sources, outputs above `8192x4320`, and the piped fallback (SDR-only; must never silently write SDR).
-- **10-bit SDR sources:** sources with >=10-bit `pix_fmt` decode through piped ffmpeg as `x2bgr10le` (exact RGB10A2 layout for `nvvfx`; in-process NVDEC only outputs 8-bit RGB). `input_size` selects RGB10A2 and is part of the effect cache key. `x2bgr10le` reads +0.5 codes high (0.12/255) vs rgb24 (`rgb48` reads 1-1.5 codes low). `DENOISE`/`DEBLUR` in RGB10A2 drop alpha=3, so `_upscale_rgb_batch` restores it before VSR. The worker also sets alpha to 3 on the cloned VSR output before packed TrueHDR input.
+- **10-bit SDR sources:** sources with >=10-bit `pix_fmt` decode through piped ffmpeg as `x2bgr10le` (exact RGB10A2 layout for `nvvfx`). `input_size` selects RGB10A2 and is part of the effect cache key. `x2bgr10le` reads +0.5 codes high (0.12/255) vs rgb24 (`rgb48` reads 1-1.5 codes low). `DENOISE`/`DEBLUR` in RGB10A2 drop alpha=3, so `_upscale_rgb_batch` restores it before VSR. The worker also sets alpha to 3 on the cloned VSR output before packed TrueHDR input.
 
 ## Matroska output (`container=mkv`) and effect strength
 

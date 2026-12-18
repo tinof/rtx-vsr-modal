@@ -228,7 +228,7 @@ gpu_image = (
         "pillow==12.3.0",
         "torch==2.13.0",
         "nvidia-vfx==0.2.1.0",
-        "PyNvVideoCodec==2.2.3",
+        "PyNvVideoCodec==3.0.0",
     )
     # mkvmerge writes the optional Matroska output (container=mkv). From the MKVToolNix
     # author's own apt repository, pinned: Debian bookworm ships v74, which does not see

@@ -46,7 +46,7 @@ For GPU/SDK questions (library load, encoder support, preset throughput, stream 
 | Script | Use it when |
 |---|---|
 | `compare_frames.py`, `preprocess_sweep.py` | Judging VSR quality / preprocess modes (`--variants label=path`). |
-| `probe_gpu_encoder.py` | Re-testing live `CreateEncoder` kwargs (one encoder per container). |
+| `probe_gpu_encoder.py` | Comparing encoded size and mean quantization parameter (QP) for `CreateEncoder` options, one encoder per fresh container. |
 | `probe_gpu_pipeline.py` | Re-testing NVDEC decoder and rate control on real content. |
 | `probe_nvdec.py` | Re-testing decoder classes after a PyNvVideoCodec upgrade (e.g. `ThreadedDecoder`). |
 | `probe_nvdec_rgb.py` | Re-testing NVDEC `OutputColorType.RGB` and its surface layout. |
@@ -57,6 +57,8 @@ For GPU/SDK questions (library load, encoder support, preset throughput, stream 
 | `probe_parallel_encode.py` | Multi-session NVENC scaling, stream schemes (`:hash` exact P010 checksums), segment joins, error-8 rates, segmented prototype (`PROBE_VFX=0.1.0.1` tests old wheel). |
 | `probe_truehdr.py` | TrueHDR & RGB10A2 API, statelessness, planar and packed 4-thread hashes, size limits, `_hdr10_to_p010` vs float64, SEI/remux, 10-bit decode/preprocess (passes `modal_app` helpers via `inspect`). |
 | `probe_encoder_quality.py` | Encoder settings vs lossless reference scored locally with VMAF 4K (one encoder per container). |
+
+`probe_gpu_encoder.py` uses PyNvVideoCodec 3.0.0 and restores the worker's 100 Mbps ceiling and one-second buffer before encoding. Its mean QP includes packets emitted when the encoder flushes. On the synthetic 4K clip, the P4 baseline at CQ 18 measured 11.78 mean QP, and CQ 32 measured 25.08.
 
 Run the TrueHDR thread checks on the staged clip:
 

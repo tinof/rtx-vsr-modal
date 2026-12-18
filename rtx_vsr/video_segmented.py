@@ -10,6 +10,7 @@ from pathlib import Path
 from rtx_vsr.codecs import (
     VideoSegment,
     _create_hevc_encoders,
+    _EncoderStats,
     _is_ten_bit_sdr,
     _nvdec_can_decode,
     _probe_decode_hints,
@@ -115,6 +116,7 @@ class _VideoSegmentedMixin:
         effect_seconds = [0.0] * sessions
         # MaxCLL/MaxFALL accumulate per worker slot and are combined after the join.
         light_levels: list = [None] * sessions
+        stats = [_EncoderStats() for _ in range(sessions)]
         sei_counts = [0] * sessions  # SEIs inserted per slot, for patch_cll_sei
         stage_lock = threading.Lock()
 
@@ -155,6 +157,7 @@ class _VideoSegmentedMixin:
 
                 def route(packets) -> None:
                     for packet in packets or []:
+                        stats[slot].record(packet)
                         index = packet["timestamp"]
                         entry = next(
                             (e for e in open_segments
@@ -343,6 +346,7 @@ class _VideoSegmentedMixin:
             f"encode {100 * stage_seconds['encode'] / worker_seconds:.0f}%; "
             f"nvdec={'yes' if use_nvdec else 'no'}, batch={batch_limit}, gpu-encoder=yes"
             f"{', 10-bit' if ten_bit else ''}{', hdr=' + hdr.describe() if hdr else ''}; "
+            f"{_EncoderStats.summary(stats, frame_count)}; "
             f"peak RSS {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1048576:.1f} GiB)"
         )
         return output_name, OUTPUT_CONTAINERS[container]

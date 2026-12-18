@@ -180,7 +180,7 @@ class _EffectsMixin:
                            keep_on_gpu: bool = False, hdr=None):
         """Preprocess, VSR, integrity check and hybrid resize for a batch of frames.
 
-        Frames are (H,W,3) uint8 (host arrays, or CUDA tensors from in-process NVDEC), or
+        Frames are (H,W,3) uint8 host arrays, uint8 or uint16 NVDEC tensors, or
         (H,W) int32 host arrays of x2bgr10le words for 10-bit sources, which run the
         effects in RGB10A2. When TrueHDR follows VSR directly, it consumes those words
         with alpha set to 3. Hybrid interpolation uses the unpacked float RGB.
@@ -202,11 +202,13 @@ class _EffectsMixin:
                           | RGB10A2_ALPHA).view(torch.uint32)
         elif torch.is_tensor(rgb_frames[0]):
             # NVDEC decoded these straight into CUDA memory, so there is nothing to upload.
+            # PyNvVideoCodec 3 expands Main 10 RGB to the full uint16 range.
+            rgb_max = 65535.0 if rgb_frames[0].dtype == torch.uint16 else 255.0
             batch_cuda = (
                 torch.stack(rgb_frames, dim=0)
                 .permute(0, 3, 1, 2)
                 .float()
-                .div(255.0)
+                .div(rgb_max)
                 .contiguous()
             )
         else:

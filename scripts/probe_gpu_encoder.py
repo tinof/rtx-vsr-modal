@@ -2,9 +2,9 @@
 
 PyNvVideoCodec's option parser drops unknown keys silently (they land in a
 map<string,string> with no validation), so "CreateEncoder did not raise" proves nothing.
-The only proof a key is live is that changing it changes the encoded size.
+Compare encoded size and mean per-frame quantizer (QP), including delayed packets.
 
-Each variant runs in its own fresh container (`max_inputs=1`). That is not paranoia: with
+Each variant runs in its own fresh container (`single_use_containers=True`). That is not paranoia: with
 several encoder sessions in one process, results were self-contradictory -- the same
 settings measured 17199 KiB and 7204 KiB on different runs, and every session after the
 first returned a byte-identical size regardless of settings. One session per process is
@@ -19,21 +19,21 @@ import modal
 
 image = (
     modal.Image.debian_slim(python_version="3.12")
-    .uv_pip_install("torch==2.13.0", "PyNvVideoCodec==2.2.3", "numpy==2.5.2")
+    .uv_pip_install("torch==2.13.0", "PyNvVideoCodec==3.0.0", "numpy==2.5.2")
 )
 
 app = modal.App("rtx-probe-gpu-encoder", image=image)
 
 WIDTH, HEIGHT, FRAMES = 3840, 2160, 60
 
-PRODUCTION = dict(
+BASELINE = dict(
     codec="hevc", preset="P4", tuning_info="uhq", rc="vbr", cq="18",
     multipass="qres", tier="high", aq="10", temporalaq="", lookahead="32",
     bf="5", numrefl0="5", numrefl1="5", gop="250",
 )
 
 VARIANTS = [
-    ("baseline (production)", {}),
+    ("baseline (P4 CQ18)", {}),
     ("cq=32 (quality target down)", {"cq": "32"}),
     ("cq removed entirely", {"cq": None}),
     ("qp=18 (the suspect key)", {"qp": "18"}),
@@ -43,17 +43,17 @@ VARIANTS = [
 ]
 
 
-# max_inputs=1 retires the container after one encode, so no NVENC session state is
+# single_use_containers=True retires the container after one encode, so no NVENC session state is
 # carried between variants.
-@app.function(gpu="RTX-PRO-6000", timeout=1800, max_inputs=1)
-def encode_once(item: tuple[str, dict]) -> tuple[str, int, float]:
+@app.function(gpu="RTX-PRO-6000", timeout=1800, single_use_containers=True)
+def encode_once(item: tuple[str, dict]) -> tuple[str, int, float, float]:
     import time
 
     import PyNvVideoCodec as nvc
     import torch
 
     label, overrides = item
-    settings = {k: v for k, v in {**PRODUCTION, **overrides}.items() if v is not None}
+    settings = {k: v for k, v in {**BASELINE, **overrides}.items() if v is not None}
 
     original_dlpack = torch.Tensor.__dlpack__
     torch.Tensor.__dlpack__ = lambda self, *a, **k: original_dlpack(self)
@@ -64,7 +64,7 @@ def encode_once(item: tuple[str, dict]) -> tuple[str, int, float]:
     base = torch.linspace(0, 1, WIDTH, device="cuda").expand(HEIGHT, WIDTH)
     clips = []
     for i in range(FRAMES):
-        noise = torch.rand(HEIGHT, WIDTH, device="cuda") * 0.35
+        noise = torch.rand(HEIGHT, WIDTH, device="cuda") * 0.015
         y = (base * 0.6 + noise + i / (4 * FRAMES)) % 1.0
         y16 = (y * 65535).to(torch.int32).clamp(0, 65535)
         p010 = torch.empty((HEIGHT * 3 // 2, WIDTH), dtype=torch.int32, device="cuda")
@@ -75,35 +75,51 @@ def encode_once(item: tuple[str, dict]) -> tuple[str, int, float]:
     try:
         enc = nvc.CreateEncoder(WIDTH, HEIGHT, "P010", False, **settings)
     except Exception:  # noqa: BLE001 - a probe reports failures, it does not raise
-        return label, -1, 0.0
+        return label, -1, 0.0, 0.0
 
-    total = 0
+    # Restore the same one-second VBV ceiling as the worker before encoding.
+    rc = enc.GetEncodeReconfigureParams()
+    rc.maxBitRate = rc.vbvBufferSize = 100_000_000
+    if not enc.Reconfigure(rc):
+        raise RuntimeError(f"{label}: NVENC refused the bitrate ceiling")
+
+    sizes = []
+    quantizers = []
+
+    def record(packets):
+        for packet in packets:
+            sizes.append(len(packet["data"]))
+            quantizers.append(packet["stats"]["frameAvgQP"])
+
+    torch.cuda.synchronize()
     started = time.perf_counter()
     for clip in clips:
-        for packet in enc.Encode(clip) or []:
-            total += len(bytes(packet["data"]))
-    for packet in enc.EndEncode() or []:
-        total += len(bytes(packet["data"]))
+        record(enc.Encode(clip))
+    record(enc.EndEncode())
+    if len(sizes) != FRAMES:
+        raise RuntimeError(f"{label}: expected {FRAMES} packets, got {len(sizes)}")
     elapsed = time.perf_counter() - started
-    return label, total, FRAMES / max(elapsed, 1e-6)
+    return label, sum(sizes), FRAMES / max(elapsed, 1e-6), sum(quantizers) / FRAMES
 
 
 @app.local_entrypoint()
 def main() -> None:
     results = list(encode_once.map(VARIANTS, order_outputs=True))
-    baseline = next((size for label, size, _ in results if label.startswith("baseline")), 0)
+    baseline = next((size for label, size, _, _ in results if label.startswith("baseline")), 0)
 
-    print(f"\n{'variant':<34} {'size':>10}  {'fps':>6}   vs baseline")
+    if baseline <= 0:
+        raise RuntimeError("Baseline encoder failed")
+    print(f"\n{'variant':<34} {'size':>10}  {'avg QP':>6}  {'fps':>6}   vs baseline")
     print("-" * 74)
-    for label, size, fps in results:
+    for label, size, fps, qp in results:
         if size < 0:
             print(f"{label:<34} {'REJECTED':>10}")
             continue
         delta = 100 * (size - baseline) / max(baseline, 1)
         verdict = "" if label.startswith("baseline") else (
-            "LIVE" if abs(delta) > 1.0 else "NO EFFECT -- key ignored"
+            "LIVE" if abs(delta) > 1.0 else "<1% size change"
         )
-        print(f"{label:<34} {size / 1024:9.0f}K {fps:6.1f}   {delta:+6.1f}%  {verdict}")
+        print(f"{label:<34} {size / 1024:9.0f}K  {qp:6.2f} {fps:6.1f}   {delta:+6.1f}%  {verdict}")
     print(
         "\nExpected if the research is right: cq=32 and 'cq removed' move the size, "
         "qp=18 does not."
