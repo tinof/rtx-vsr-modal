@@ -13,8 +13,8 @@ So this compares the same frames decoded two ways, with no encoder anywhere:
   * in-process NVDEC into CUDA memory, outputColorType=RGB, as _upscale_video_gpu does
   * ffmpeg to rgb24, the reference
 
-CLAUDE.md claims the RGB output is "tightly packed HWC uint8 with no pitch padding". If
-that is wrong -- a row pitch, a planar layout, an alpha channel -- this prints it.
+PyNvVideoCodec 3 can return full-range uint16 RGB for Main 10. Report the native
+dtype and compare both layouts on the same 0-255 scale as the reference.
 
     modal run scripts/probe_nvdec_rgb.py
 
@@ -27,7 +27,7 @@ import modal
 image = (
     modal.Image.debian_slim(python_version="3.12")
     .apt_install("ffmpeg")
-    .uv_pip_install("torch==2.13.0", "PyNvVideoCodec==2.2.3", "numpy==2.5.2")
+    .uv_pip_install("torch==2.13.0", "PyNvVideoCodec==3.0.0", "numpy==2.5.2")
 )
 
 app = modal.App("rtx-probe-nvdec-rgb", image=image)
@@ -98,6 +98,8 @@ def probe() -> None:
 
     print(f"nvdec    tensor    shape={tuple(got.shape)} dtype={got.dtype}")
     arr = got.cpu().numpy()
+    if arr.dtype == np.uint16:
+        arr = arr.astype(np.float32) / 257.0
     if arr.ndim == 3 and arr.shape[-1] in (3, 4):
         nv_gray = arr[..., :3].mean(axis=2)
     else:

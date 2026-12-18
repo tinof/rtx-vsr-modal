@@ -33,7 +33,7 @@ image = (
         "ldconfig",
         "rm -rf /tmp/nv.run /tmp/nvx",
     )
-    .uv_pip_install("numpy==2.5.2", "torch==2.13.0", "nvidia-vfx==0.2.1.0", "PyNvVideoCodec==2.2.3")
+    .uv_pip_install("numpy==2.5.2", "torch==2.13.0", "nvidia-vfx==0.2.1.0", "PyNvVideoCodec==3.0.0")
 )
 app = modal.App("rtx-probe-quality", image=image)
 vol = modal.Volume.from_name("rtx-upscaler-jobs")
@@ -54,6 +54,13 @@ for cq in ("18", "24"):
         f"p6f_uhq_cq{cq}": dict(preset="P6", tuning_info="uhq", multipass="fullres", cq=cq),
         f"p7f_uhq_cq{cq}": dict(preset="P7", tuning_info="uhq", multipass="fullres", cq=cq),
     }
+
+
+def _normalized_rgb(frame):
+    import torch
+
+    # Main 10 RGB is expanded to the full uint16 range by NVDEC.
+    return frame.permute(2, 0, 1).float().div(torch.iinfo(frame.dtype).max).contiguous()
 
 
 @app.function(gpu="RTX-PRO-6000", cpu=6, memory=32768, timeout=1800,
@@ -121,7 +128,7 @@ def encode(label: str) -> tuple[str, bytes, float]:  # noqa: PLR0915 -- E1.14
         for f in dec.Decode(pkt):
             if n >= N:
                 break
-            rgb = torch.from_dlpack(f).clone().permute(2, 0, 1).float().div(255.0).contiguous()
+            rgb = _normalized_rgb(torch.from_dlpack(f).clone())
             o = torch.from_dlpack(sr.run(rgb).image).clone().movedim(0, -1).clamp(0.0, 1.0)
             p = to_p010(o)
             torch.cuda.synchronize()

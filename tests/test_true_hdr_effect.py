@@ -160,3 +160,20 @@ def test_true_hdr_warmup_and_cache_follow_input_encoding(torch_cpu, monkeypatch)
         assert planar.closed
     finally:
         worker._close_sr()
+
+
+@pytest.mark.parametrize(("dtype", "peak"), [("uint8", 255), ("uint16", 65535)])
+def test_nvdec_rgb_normalization(torch_cpu, dtype, peak):
+    torch = torch_cpu
+    codes = [peak // 4, peak // 2, peak]
+    decoded = torch.tensor(codes, dtype=getattr(torch, dtype)).expand(4, 4, 3).contiguous()
+    expected = torch.tensor(codes).float().div(peak).reshape(3, 1, 1)
+
+    def run_vsr(frame):
+        torch.testing.assert_close(frame, expected.expand(3, 4, 4))
+        return SimpleNamespace(image=expected.expand(3, 8, 8).contiguous())
+
+    _EffectsMixin()._upscale_rgb_batch(
+        SimpleNamespace(run=run_vsr), [decoded], PlannedDimensions(8, 8, 8, 8),
+        keep_on_gpu=True,
+    )

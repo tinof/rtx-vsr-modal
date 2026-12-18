@@ -9,6 +9,7 @@ from pathlib import Path
 from rtx_vsr.codecs import (
     INTERLACED_FIELD_ORDERS,
     _create_hevc_encoders,
+    _EncoderStats,
     _ffmpeg_decode_command,
     _is_ten_bit_sdr,
     _nvdec_can_decode,
@@ -157,7 +158,7 @@ class _VideoGpuMixin:
         if ten_bit and GPU_DECODER and use_nvdec:
             print(
                 f"10-bit source ({hints.get('pix_fmt')}): decoding through ffmpeg NVDEC as "
-                "x2bgr10le so VSR sees all 10 bits; in-process NVDEC delivers 8-bit RGB only."
+                "x2bgr10le for packed RGB10A2 input to VSR."
             )
         gpu_decoder = None
         if GPU_DECODER and use_nvdec and not interlaced and not ten_bit:
@@ -236,6 +237,7 @@ class _VideoGpuMixin:
 
         frame_count = 0
         packet_count = 0
+        stats = _EncoderStats()
         decode_seconds = 0.0
         infer_seconds = 0.0
         encode_seconds = 0.0
@@ -247,6 +249,7 @@ class _VideoGpuMixin:
             nonlocal sei_count
             count = 0
             for packet in packets or []:
+                stats.record(packet)
                 data = bytes(packet["data"])
                 if sei:
                     # HDR10 mastering display + MaxCLL on every IRAP, as NVEncC writes them.
@@ -375,7 +378,7 @@ class _VideoGpuMixin:
             f"infer {100 * infer_seconds / elapsed:.0f}%, "
             f"encode {100 * encode_seconds / elapsed:.0f}%; "
             f"nvdec={'in-process' if gpu_decoder is not None else ('yes' if use_nvdec else 'no')}, "
-            f"batch={batch_limit}, gpu-encoder=yes{', 10-bit' if ten_bit else ''}"
+            f"{_EncoderStats.summary([stats], frame_count)}, batch={batch_limit}, gpu-encoder=yes{', 10-bit' if ten_bit else ''}"
             f"{', hdr=' + hdr.describe() if hdr else ''})"
         )
         return output_name, OUTPUT_CONTAINERS[container]

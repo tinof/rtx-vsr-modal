@@ -21,7 +21,7 @@ SAMPLE = Path(__file__).parent.parent / "sample" / "jopet_10s.mkv"
 
 image = (
     modal.Image.debian_slim(python_version="3.12")
-    .uv_pip_install("torch==2.13.0", "PyNvVideoCodec==2.2.3", "numpy==2.5.2")
+    .uv_pip_install("torch==2.13.0", "PyNvVideoCodec==3.0.0", "numpy==2.5.2")
     .add_local_file(SAMPLE.as_posix(), "/sample.mkv", copy=True)
 )
 
@@ -131,7 +131,8 @@ def probe_rate_control() -> None:
     print(f"decoded {len(rgb_frames)} real frames at {width}x{height}\n")
 
     def to_p010(rgb: "torch.Tensor") -> "torch.Tensor":
-        r, g, b = (rgb[..., i].float() for i in range(3))
+        rgb_255 = rgb.float().mul(255.0 / torch.iinfo(rgb.dtype).max)
+        r, g, b = rgb_255.unbind(dim=-1)
         y = 0.2126 * r + 0.7152 * g + 0.0722 * b
         u = (b - y) / 1.8556
         v = (r - y) / 1.5748

@@ -17,7 +17,7 @@ import modal
 image = (
     modal.Image.debian_slim(python_version="3.12")
     .apt_install("ffmpeg")
-    .uv_pip_install("torch==2.13.0", "PyNvVideoCodec==2.2.3", "numpy==2.5.2")
+    .uv_pip_install("torch==2.13.0", "PyNvVideoCodec==3.0.0", "numpy==2.5.2")
 )
 app = modal.App("rtx-probe-interlace", image=image)
 jobs_volume = modal.Volume.from_name("rtx-upscaler-jobs")
@@ -58,7 +58,7 @@ def probe() -> str:
     lines = [f"frames: nvdec={len(got)} ffmpeg={len(ref)} compared={n}"]
     even, odd, big_e, big_o, vdet_n, vdet_f = [], [], [], [], [], []
     for i in range(n):
-        a = got[i].astype(np.float32).mean(2)
+        a = got[i].astype(np.float32).mean(2) * (255.0 / np.iinfo(got[i].dtype).max)
         b = ref[i].astype(np.float32).mean(2)
         d = np.abs(a - b)
         even.append(d[0::2].mean()); odd.append(d[1::2].mean())

@@ -233,7 +233,7 @@ def _is_ten_bit_sdr(hints: dict[str, str]) -> bool:
     """An SDR source with 10 or more bits per sample (yuv420p10le, p010le, ...).
 
     Those decode as x2bgr10le and run VSR in RGB10A2, so the extra bits reach VSR instead
-    of being rounded to 8 at decode. HDR sources keep the 8-bit path they always had.
+    of being rounded to 8 at decode. HDR sources stay on the planar VSR path.
     """
     pix_fmt = hints.get("pix_fmt", "")
     # Planar/semi-planar 9-16 bit (yuv420p10le, p010le, ...) and packed 16-bit RGB (rgb48le,
@@ -488,6 +488,28 @@ class _SegmentDecoder:
             problem = f"frame pts {max(pts)} is past the segment end {self.segment.end_pts}"
         if problem:
             raise RuntimeError(f"Segment {self.segment.index} decode is not frame-exact: {problem}. {tail}")
+
+
+@dataclasses.dataclass
+class _EncoderStats:
+    """One accumulator per NVENC session, including packets from EndEncode."""
+
+    qp_sum: int = 0
+    samples: int = 0
+
+    def record(self, packet: dict) -> None:
+        qp = (packet.get("stats") or {}).get("frameAvgQP")
+        if isinstance(qp, int) and 0 <= qp <= 51:  # HEVC, including lossless
+            self.qp_sum += qp
+            self.samples += 1
+
+    @staticmethod
+    def summary(sessions: list["_EncoderStats"], frames: int) -> str:
+        # Unequal segment lengths require weighting by frames, not sessions.
+        samples = sum(s.samples for s in sessions)
+        if not samples or samples != frames:
+            return f"mean QP unavailable ({samples}/{frames} frames)"
+        return f"mean QP={sum(s.qp_sum for s in sessions) / samples:.2f}"
 
 
 def _nvenc_encoder_kwargs() -> dict[str, str]:

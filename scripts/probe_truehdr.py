@@ -59,7 +59,7 @@ image = (
         "cp /opt/ffmpeg/bin/ffmpeg /opt/ffmpeg/bin/ffprobe /usr/local/bin/",
         "rm -rf /tmp/ff.tar.xz /opt/ffmpeg",
     )
-    .uv_pip_install("numpy==2.5.2", "torch==2.13.0", "nvidia-vfx==0.2.1.0", "PyNvVideoCodec==2.2.3")
+    .uv_pip_install("numpy==2.5.2", "torch==2.13.0", "nvidia-vfx==0.2.1.0", "PyNvVideoCodec==3.0.0")
 )
 app = modal.App("rtx-probe-truehdr", image=image)
 vol = modal.Volume.from_name("rtx-upscaler-jobs")
