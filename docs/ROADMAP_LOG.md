@@ -4,6 +4,15 @@ Closed steps and items of [`ROADMAP.md`](../ROADMAP.md), newest first. Each clos
 as `## <date>: <ID> <title> (PR #<n>)`, with its full text and the gate evidence. IDs listed here are
 never reused.
 
+## 2026-12-19: E2.3 Run the CPU tests in the contract's gate (PR #34)
+
+- [E2.3][desk] Add `&& uv run pytest tests/` to `gate` and a `gate-focused` of
+  `uv run pytest tests/ -k <pattern>` in `.claude/workflow.md`, and set its testing rules to the
+  new suite. Gate: the new `gate` green. Needs: E2.2.
+
+- **Resolution:** `gate` in `.claude/workflow.md` now ends with `uv run pytest tests/`, `gate-focused` is `uv run pytest tests/ -k <pattern>`, and the testing rules and Notes describe the suite.
+- **Evidence:** the new `gate` passed locally (ruff F,E9, `uv lock --check`, pytest: 203 passed, 16 skipped); `gate-focused` with `-k hevc_level` passed (9 tests); CI on PR #34. Review: CodeRabbit LGTM.
+
 ## 2026-12-16: F6.3 HDR round-trip on a 2.39:1 clip (PR #30)
 
 - [F6.3][owner][modal] HDR round-trip on a 2.39:1 clip, single-session and segmented: MaxFALL rises
