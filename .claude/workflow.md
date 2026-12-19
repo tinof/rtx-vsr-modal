@@ -18,7 +18,8 @@ roadmap-log:    docs/ROADMAP_LOG.md
 roadmap-memory: off
 push-roadmap:   no
 docs-prefix:    "docs(roadmap): "
-gate:           uvx ruff check --select F,E9 . && uv lock --check
+gate:           uvx ruff check --select F,E9 . && uv lock --check && uv run pytest tests/
+gate-focused:   uv run pytest tests/ -k <pattern>
 gate-fallback:  none
 gate-skip:      'README.md' 'CLAUDE.md' 'ROADMAP.md' 'docs/**' 'LICENSE' 'NOTICE'
 ci:             pr-checks
@@ -54,7 +55,7 @@ default
 
 ## Testing rules
 
-- There is no test suite. `gate` checks syntax and undefined names only, and CLAUDE.md says static checks are not evidence that the service works. A change to the GPU path, the web tier or the image is verified only by docs/VERIFICATION.md on a bench deploy (`MODAL_APP_NAME=rtx-bench-<x>`), never over production. A reviewer who cannot run it marks a runtime claim NEEDS-HUMAN.
+- `tests/` is a CPU-only pytest suite for the pure helpers (HDR SEI, quality mapping, HEVC level, uploads, the client and web-tier validation); `gate` runs it after the syntax, undefined-name and lockfile checks, and `gate-focused` runs one test by `-k`. A change to a pure helper needs a test there. The suite never touches a GPU, and CLAUDE.md says static checks are not evidence that the service works. A change to the GPU path, the web tier or the image is verified only by docs/VERIFICATION.md on a bench deploy (`MODAL_APP_NAME=rtx-bench-<x>`), never over production. A reviewer who cannot run it marks a runtime claim NEEDS-HUMAN.
 - `.venv/bin/python -c "import modal_app"` works on this host (modal is a client dependency). It validates decorator arguments only, but pure helpers (`parse_hdr_settings`, `_normalize_quality`, `hdr10_sei_nals`, `insert_sei_before_irap_slice`, `patch_cll_sei`, `_hevc_level`) can be called this way without a GPU.
 - The probes in `scripts/` are standalone by design (own image, no `import modal_app`). Do not make one import the app.
 - Compare GPU output bytes only between runs on the same host driver, ideally in one warm container.
@@ -107,7 +108,7 @@ none
 
 ## Notes
 
-The gate is the CI job (`.github/workflows/ci.yml`): ruff F,E9 and the lock check, run over the whole repo (`.`) so modules that a `modal_app.py` split creates stay linted. Ruff's rule set is passed on the command line because the host's ruff picks up rules from outside the repo when none are given. The GPU code cannot run in CI or on this host, so no `## Gates` entry runs the verification protocol: it costs Modal credit and stays an `owner` step. The repo has no deploy command that meets `## Unattended`'s `deploy` contract, so no step is `live` and batch never deploys. A `modal_app.py` split is not a pure move: new modules need `add_local_python_source` in both images, so there are no `move-steps`.
+The gate is the CI job (`.github/workflows/ci.yml`): ruff F,E9 and the lock check, run over the whole repo (`.`) so modules that a `modal_app.py` split creates stay linted, then the CPU tests in `tests/`. Ruff's rule set is passed on the command line because the host's ruff picks up rules from outside the repo when none are given. The GPU code cannot run in CI or on this host, so no `## Gates` entry runs the verification protocol: it costs Modal credit and stays an `owner` step. The repo has no deploy command that meets `## Unattended`'s `deploy` contract, so no step is `live` and batch never deploys. A `modal_app.py` split is not a pure move: new modules need `add_local_python_source` in both images, so there are no `move-steps`.
 
 Hard by this repo's criterion: any change to the video path (`_upscale_video*`, the segmented workers, decoder and encoder setup) or to the web tier (`api`, the job and Volume handoff), in `modal_app.py` or `rtx_vsr/`. The ordering traps in docs/VIDEO-PIPELINE.md make a plausible-looking change produce corrupt output that passes every static check, and only a paid GPU run shows it. Such steps need a written plan and are never routed to batch.
 

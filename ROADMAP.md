@@ -256,15 +256,13 @@ and product work, then deferred refinements.
 
 ### E2: CPU tests for the pure helpers
 
-- **Status:** Partial; `tests/test_helpers.py` and the CI pytest step are in place (E2.2, log). Open:
-  wiring pytest into `.claude/workflow.md` `gate` and `gate-focused` (E2.3).
+- **Status:** Core complete; the suite, the CI step and the pytest `gate` and `gate-focused` are done
+  (E2.2, E2.3, log). No step is open; the item stays because priority 2 names only E2, and the owner
+  decides whether that priority ends.
 - Pure helpers that run without a GPU: `hdr10_sei_nals` (`rtx_vsr/hdr.py:194`),
   `insert_sei_before_irap_slice` (`:206`), `patch_cll_sei` (`:248`), `parse_hdr_settings`
   (`:71`), `_normalize_quality` (`rtx_vsr/config.py:203`), `_hevc_level` (`rtx_vsr/codecs.py:60`).
 - **Decided 2026-12-14 (owner):** add pytest as a dev dependency; declining it was not taken.
-- [E2.3][desk] Add `&& uv run pytest tests/` to `gate` and a `gate-focused` of
-  `uv run pytest tests/ -k <pattern>` in `.claude/workflow.md`, and set its testing rules to the
-  new suite. Gate: the new `gate` green. Needs: E2.2.
 
 ## Explicit non-goals
 
