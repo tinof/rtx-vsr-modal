@@ -38,6 +38,10 @@ A change is verified only when every applicable step passes:
     - `ffprobe`: both HDR stream side-data entries present; audio start matches mp4 output; video packet count equals source frame count.
     - Worker log shows `Matroska muxer: mkvmerge v...` and no `WARNING: the Matroska output`.
     - Same job with `container=mp4` still passes steps 4-6.
+12. **Any change near frame generation (`frame_generation`):** run it short and >=30 s, SDR and TrueHDR, and check:
+    - `ffprobe`: frame rate exactly twice the source, video frame count twice the source, duration equal to the same job without frame generation.
+    - Level 153 at 2160p60; HDR10 SEI on every keyframe, seams included.
+    - Two runs in one warm container are byte-identical, and the same job without the field is unchanged.
 
 ## Hardware probes and the scripts directory
 
@@ -51,11 +55,12 @@ For GPU/SDK questions (library load, encoder support, preset throughput, stream 
 | `probe_nvdec.py` | Re-testing decoder classes after a PyNvVideoCodec upgrade (e.g. `ThreadedDecoder`). |
 | `probe_nvdec_rgb.py` | Re-testing NVDEC `OutputColorType.RGB` and its surface layout. |
 | `probe_p010_encode.py` | Investigating corrupt GPU-encoder output (striping, stale/flat frames). |
-| `verify_roundtrip.py` | Running a deployed worker warm on a Volume-staged job without proxy tokens (`MODAL_APP_NAME` picks a bench deploy; flags for quality, preprocess, scale, `--truehdr`, `--container`, strengths). |
+| `verify_roundtrip.py` | Running a deployed worker warm on a Volume-staged job without proxy tokens (`MODAL_APP_NAME` picks a bench deploy; flags for quality, preprocess, scale, `--truehdr`, `--container`, `--frame-generation`, strengths). |
 | `probe_nvdec_interlace.py` | Re-testing whether in-process NVDEC still deinterlaces interlace-flagged PsF input. |
 | `probe_stages.py` | Per-stage timing: VSR, encode per preset, serial vs overlapped, N NVENC sessions (one encoder per container). |
 | `probe_parallel_encode.py` | Multi-session NVENC scaling, stream schemes (`:hash` exact P010 checksums), segment joins, error-8 rates, segmented prototype (`PROBE_VFX=0.1.0.1` tests old wheel). |
 | `probe_truehdr.py` | TrueHDR & RGB10A2 API, statelessness, planar and packed 4-thread hashes, size limits, `_hdr10_to_p010` vs float64, SEI/remux, 10-bit decode/preprocess (passes `modal_app` helpers via `inspect`). |
+| `probe_frame_generation.py` | Video Frame Generation API and RGB10A2 input, model quality by decimation, order against VSR, four-thread hashes, shot changes (`--cases api,quality,order,threads,shots`). |
 | `probe_encoder_quality.py` | Encoder settings vs lossless reference scored locally with VMAF 4K (one encoder per container). |
 
 `probe_gpu_encoder.py` uses PyNvVideoCodec 3.0.0 and restores the worker's 100 Mbps ceiling and one-second buffer before encoding. Its mean QP includes packets emitted when the encoder flushes. On the synthetic 4K clip, the P4 baseline at CQ 18 measured 11.78 mean QP, and CQ 32 measured 25.08.

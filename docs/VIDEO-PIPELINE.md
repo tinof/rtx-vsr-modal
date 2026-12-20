@@ -5,6 +5,7 @@ Deep reference for the GPU-resident video path in `rtx_vsr/` (`video.py`, `video
 Contents:
 - [Pipeline overview and encoder quality point](#pipeline-overview-and-encoder-quality-point)
 - [Traps in the video path](#traps-in-the-video-path)
+- [Frame generation](#frame-generation-frame_generation)
 - [Parallel sessions on segments](#parallel-sessions-on-segments)
 - [Settled decisions](#settled-decisions)
 - [Env knobs and bench deploys](#env-knobs-and-bench-deploys)
@@ -46,6 +47,18 @@ The encoder quality point (since 2026-10-03, chosen by VMAF against a lossless e
 - **The muxer needs `encoder.GetSequenceParams()` as extradata**, or the mp4 has no usable sample entry. `FFmpegMuxer` + `SetUniformPtsIncrement` also rebuilds display-order PTS, preventing tail-frame loss from B-frame reordering.
 - **Color tagging needs `setparams` in `-vf`.** Raw RGB has no color metadata, so swscale defaults to bt601 while players read HD as bt709. Output options `-colorspace`/`-color_primaries`/`-color_trc` alone leave primaries and transfer `unknown`.
 - **Verifying an encoder kwarg requires one encoder session per process.** With multiple `CreateEncoder` calls in one process, every session after the first returned a byte-identical size regardless of changes. Use **real content** (on synthetic noise `cq` measured inverted).
+
+## Frame generation (`frame_generation`)
+
+Optional, GPU encoder paths only; the piped fallback refuses the job. `_FrameGenerator` (`rtx_vsr/frame_generation.py`) emits each source frame followed by the frame generated between it and the next one.
+
+- **Runs at source size, before preprocess, VSR and TrueHDR.** Generating first and then running VSR scored 28.74 dB against 28.67 for VSR first and generating at 4K (HIGH, 2026-12-20).
+- **The last frame is emitted twice**, so the output has exactly twice the source frames and the same duration.
+- **Segments decode one lookahead frame**, the next segment's keyframe, to generate the frame before it; `drop_lookahead()` then discards it so the next segment encodes it.
+- **Muxer clock is exact at the doubled rate.** `_frame_clock` uses a time base of at least 10 kHz that is a multiple of the doubled numerator, instead of rounding to 90 kHz ticks.
+- **The encoder gets `fps`** (`CreateEncoder(fps="60")` changes only the SPS timing fields). Without frame generation the session keeps its old 30 fps assumption.
+- **HEVC level rises to 5.2** when the doubled rate passes the level 5.1 sample rate (4K above 64 fps); beyond 5.2 the driver picks. Jobs without frame generation keep the level they had.
+- The generated frame gets `.clone()` after `from_dlpack` and an integrity check against the darker of its two inputs.
 
 ## Parallel sessions on segments
 
