@@ -1,0 +1,8 @@
+# Orca (the editor) reads this file when it creates a new git worktree of this repository.
+# A new worktree has no .venv, so the tests and `.venv/bin/python -c "import modal_app"` would fail
+# there until the dependencies are installed. Agents that build in their own worktree depend on this.
+scripts:
+  setup: |
+    uv sync --locked
+# An agent started together with the worktree waits until the install has finished.
+setupAgentStartupPolicy: wait-for-setup
