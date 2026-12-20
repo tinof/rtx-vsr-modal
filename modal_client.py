@@ -294,7 +294,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Effect strength of the --preprocess pass, 0.0-1.0.",
     )
     parser.add_argument(
-        "--frame-generation", default="",
+        "--frame-generation", nargs="?", const="on", default="",
         help="Video only: double the frame rate with one generated frame between each "
              "pair (30 fps becomes 60). 'on' uses the HIGH model; LOW, MEDIUM or HIGH "
              "pick one. Default: off.",
