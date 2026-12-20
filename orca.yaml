@@ -1,8 +1,14 @@
-# Orca (the editor) reads this file when it creates a new git worktree of this repository.
-# A new worktree has no .venv, so the tests and `.venv/bin/python -c "import modal_app"` would fail
-# there until the dependencies are installed. Agents that build in their own worktree depend on this.
+# Orca (the editor) runs `setup` when it creates a git worktree of this repository, so that an
+# agent starts with the dependencies installed. The install runs up front, so a stale lockfile or
+# a network problem shows before an agent starts.
+# Only a worktree that starts from a commit on the default branch installs by itself. Installing
+# can run code of the checked-out branch, so a pull request needs to be read first.
 scripts:
   setup: |
+    if ! git merge-base --is-ancestor HEAD origin/main; then
+      echo "Nothing installed: this branch is not on main yet. Read its diff, then run: uv sync --locked"
+      exit 0
+    fi
     uv sync --locked
-# An agent started together with the worktree waits until the install has finished.
+# An agent started together with the worktree waits until the setup has finished.
 setupAgentStartupPolicy: wait-for-setup
