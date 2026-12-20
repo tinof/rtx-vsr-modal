@@ -44,6 +44,7 @@ from rtx_vsr.config import (
     WORKER_CONCURRENCY,
     WORKER_CPU,
     WORKER_MAX_CONTAINERS,
+    WORKER_TIMEOUT_SECONDS,
     FrameGenerationRequestError,
     OutputDimensionExceededError,
     OutputIntegrityError,
@@ -310,9 +311,7 @@ def _warn_on_driver_mismatch() -> None:
 @app.cls(
     image=gpu_image,
     gpu=GPU_TYPE,
-    # A feature film at ~80 fps is ~40 min of encoding; 3 h leaves room for long inputs
-    # and the slower unsegmented fallbacks.
-    timeout=3 * 3600,
+    timeout=WORKER_TIMEOUT_SECONDS,
     # NVDEC and NVENC both hand frames back through CPU-side swscale conversions
     # (nv12->rgb24 in, rgb24->p010 out) that run concurrently with inference. Those
     # conversions once capped 4K throughput at 4 cores, but that was before NVDEC decode
@@ -507,7 +506,10 @@ class UpscaleWorker(_EffectsMixin, _VideoGpuMixin, _VideoSegmentedMixin, _VideoM
 # the GPU would idle while several GB are copied. The call then waits for the worker, so its
 # call id answers /status and /result exactly as a direct upload's call id does.
 @app.function(
-    image=web_image, timeout=3 * 3600 + 1800, memory=2048, volumes={str(JOBS_DIR): jobs_volume}
+    image=web_image,
+    timeout=WORKER_TIMEOUT_SECONDS + 1800,
+    memory=2048,
+    volumes={str(JOBS_DIR): jobs_volume},
 )
 async def run_from_upload(upload_id: str, job_id: str, input_name: str, params: dict) -> dict:
     remote_input = f"/{job_id}/input{Path(input_name).suffix or '.bin'}"

@@ -128,7 +128,7 @@ The first job in a fresh container also pays about 10 to 14 s of NGX initializat
 | `--frame-generation [mode]` | off | Video only: double the frame rate (30 fps becomes 60). See [Frame generation](#frame-generation). |
 | `--container` | `mp4` | `mkv` copies the source's audio, subtitles and chapters as they are. |
 | `--call-id` | | Resume waiting for a job that was already submitted. |
-| `--timeout`, `--poll-interval` | 3 h, 5 s | How long and how often to poll. |
+| `--timeout`, `--poll-interval` | 6 h, 5 s | How long and how often to poll. |
 
 Use `--clip START+DURATION` to preview a short segment when tuning `--truehdr` or `--strength`:
 
@@ -330,6 +330,8 @@ duration. It uses the NVIDIA VFX SDK's Video Frame Generation effect from the pi
 - Images and the piped fallback (no GPU encoder) reject it with `400`.
 - Cost: 1080p30 to 2160p60 took about 2.1x the GPU time per source second, and the file
   was about 1.6x larger (measured 2026-12-20).
+- A GPU job may run for 6 hours. At the measured 62 fps, a 3-hour 1080p30 event in HDR10 takes
+  about 3 hours.
 
 ### Encoder settings
 

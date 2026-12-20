@@ -105,6 +105,9 @@ MAX_VSR_EDGE = 15360
 # Largest output TrueHDR was verified at (scripts/probe_truehdr.py `sizes`, 2026-10-04).
 MAX_HDR_OUTPUT_PIXELS = 8192 * 4320
 JOBS_DIR = Path("/jobs")
+# One GPU job's time limit. Frame generation doubles the frames to encode: a 3 h 8 min
+# 1080p30 event is 676,000 output frames, about 3 h at the 62 fps measured for HDR10.
+WORKER_TIMEOUT_SECONDS = 6 * 3600
 
 
 class UpscaleType(str, Enum):
