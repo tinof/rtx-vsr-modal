@@ -914,4 +914,6 @@ HIGH was best on 1041 of 1498 triplets, so it is the default for `on`. Generatin
 
 That is about 2.1x the GPU time per source second. Output was 60/1 fps at level 153, with the same 91.067 s duration and HDR10 SEI on 24 of 24 keyframes. Two runs each were byte-identical.
 
-Not tested: the HTTP path through the web tier, and sources other than 30 fps.
+The HTTP path through the web tier also works, measured 2026-12-20 on the bench app `rtx-bench-ufc` with the same 91 s clip. The job used a parts upload, `frame_generation=on`, TrueHDR and mkv. It returned 5464 HDR10 frames at 2160p and 60 fps, 543,235,822 bytes. A cold container took 108.9 s (50.2 fps): 14.5 s of setup and 93.0 s of encoding (58.7 fps).
+
+Not tested: sources other than 30 fps.
