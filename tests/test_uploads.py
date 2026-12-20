@@ -1,7 +1,9 @@
 """CPU tests of the parts upload: size rules, the Volume helpers on a fake Volume."""
 
+import ast
 import asyncio
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import modal
@@ -242,6 +244,29 @@ def test_assemble_after_a_preemption_reuses_the_joined_input(mount):
     size = asyncio.run(web_uploads.assemble_upload(volume, UPLOAD_ID, "/job1/input.mkv"))
     assert size == 23
     assert volume.files["/job1/input.mkv"] == data
+
+
+def _timeout_of(name: str) -> int:
+    """The `timeout=` of one Modal function or class in modal_app.py; Modal keeps none to read back."""
+    import modal_app
+
+    tree = ast.parse(Path(modal_app.__file__).read_text())
+    (node,) = [n for n in tree.body if getattr(n, "name", None) == name]
+    (value,) = [
+        keyword.value
+        for decorator in node.decorator_list
+        if isinstance(decorator, ast.Call)
+        for keyword in decorator.keywords
+        if keyword.arg == "timeout"
+    ]
+    return eval(compile(ast.Expression(value), name, "eval"), vars(modal_app))
+
+
+def test_an_upload_job_outlasts_a_worker_that_waited_for_a_gpu():
+    """Its clock runs while the worker is queued, and the worker's own clock does not."""
+    queued = 3600
+    assembling = 1800
+    assert _timeout_of("run_from_upload") >= assembling + queued + _timeout_of("UpscaleWorker")
 
 
 def test_assemble_without_parts_or_input_still_refuses(mount):
