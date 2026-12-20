@@ -11,6 +11,7 @@ from rtx_vsr.config import (
     _normalize_quality,
     plan_dimensions,
 )
+from rtx_vsr.frame_generation import _FrameGenerator, _generate_frame
 from rtx_vsr.hdr import (
     RGB10A2_ALPHA,
     HdrSettings,
@@ -43,6 +44,47 @@ def _run_true_hdr(effect, rgb, packed=None):
         rgb[:, ::4, ::4], _unpack_rgb10a2(sample), valid=_rgb10a2_alpha_ok(sample),
     )
     return hdr_frame, stats
+
+
+def _frames_to_cuda(rgb_frames):
+    """Decoded frames as one CUDA batch in the layout the effects take.
+
+    (N,3,H,W) float32 in [0,1], or (N,H,W) uint32 RGB10A2 words for 10-bit sources.
+    """
+    import numpy as np
+    import torch
+
+    first = rgb_frames[0]
+    if torch.is_tensor(first) and first.dtype in (torch.float32, torch.uint32):
+        # Frame generation ran first and handed these over in the effect layout already.
+        return torch.stack(rgb_frames, dim=0)
+    if first.ndim == 2:
+        # x2bgr10le words are nvvfx's RGB10A2 layout; set the alpha bits it expects
+        # (swscale writes 3 already, but the effect must never see anything else).
+        return (torch.from_numpy(np.stack(rgb_frames, axis=0)).cuda()
+                | RGB10A2_ALPHA).view(torch.uint32)
+    if torch.is_tensor(first):
+        # NVDEC decoded these straight into CUDA memory, so there is nothing to upload.
+        # PyNvVideoCodec 3 expands Main 10 RGB to the full uint16 range.
+        rgb_max = 65535.0 if first.dtype == torch.uint16 else 255.0
+        return (
+            torch.stack(rgb_frames, dim=0)
+            .permute(0, 3, 1, 2)
+            .float()
+            .div(rgb_max)
+            .contiguous()
+        )
+    # Upload uint8 and convert on the GPU: the float conversion used to run on the
+    # CPU and push 4x the bytes over PCIe. float32 x/255 is correctly rounded on
+    # both, so the values are identical.
+    return (
+        torch.from_numpy(np.stack(rgb_frames, axis=0))
+        .cuda()
+        .permute(0, 3, 1, 2)
+        .float()
+        .div(255.0)
+        .contiguous()
+    )
 
 
 class _EffectsMixin:
@@ -176,14 +218,50 @@ class _EffectsMixin:
         self._sr_cache[cache_key] = (key, effect)
         return effect
 
+    def _frame_generator(self, mode: str | None, width: int, height: int, ten_bit: bool):
+        """A _FrameGenerator for this job on this thread, or None when `mode` is None.
+
+        The effect is cached per thread like the others and loaded here, before
+        CreateEncoder (see _upscale_video_gpu). It runs at the source size, ahead of the
+        preprocess and upscale passes: measured 0.06 dB closer to the real frame than
+        generating after VSR, at a quarter of the pixels.
+        """
+        import nvvfx
+
+        if mode is None:
+            return None
+        key = (mode, width, height, ten_bit)
+        cache_key = (threading.get_ident(), "framegen")
+        cached = self._sr_cache.get(cache_key)
+        if cached is None or cached[0] != key:
+            if cached is not None:
+                del self._sr_cache[cache_key]
+                with contextlib.suppress(Exception):
+                    cached[1].close()
+            with self._sr_lock:
+                stack = self._sr_stacks.setdefault(cache_key[0], contextlib.ExitStack())
+            vfg = nvvfx.VideoFrameGeneration
+            options = {"image_encoding": vfg.ImageEncoding.RGB10A2} if ten_bit else {}
+            effect = stack.enter_context(vfg(getattr(vfg.Mode, mode), **options))
+            effect.input_width, effect.input_height = width, height
+            effect.load()
+            cached = (key, effect)
+            self._sr_cache[cache_key] = cached
+        effect = cached[1]
+        return _FrameGenerator(
+            lambda previous, current: _generate_frame(effect, previous, current, ten_bit),
+            lambda frame: _frames_to_cuda([frame])[0],
+        )
+
     def _upscale_rgb_batch(self, sr, rgb_frames, plan: PlannedDimensions, pre=None,
                            keep_on_gpu: bool = False, hdr=None):
         """Preprocess, VSR, integrity check and hybrid resize for a batch of frames.
 
         Frames are (H,W,3) uint8 host arrays, uint8 or uint16 NVDEC tensors, or
         (H,W) int32 host arrays of x2bgr10le words for 10-bit sources, which run the
-        effects in RGB10A2. When TrueHDR follows VSR directly, it consumes those words
-        with alpha set to 3. Hybrid interpolation uses the unpacked float RGB.
+        effects in RGB10A2. After frame generation they arrive in the effect layout
+        already (see _frames_to_cuda). When TrueHDR follows VSR directly, it consumes
+        those words with alpha set to 3. Hybrid interpolation uses the unpacked float RGB.
 
         Returns (H,W,3) float [0,1] CUDA tensors (keep_on_gpu) or uint8 arrays -- or,
         when `hdr` (a TrueHDR effect) is given, (H,W) uint32 RGB10A2 CUDA tensors of
@@ -195,34 +273,7 @@ class _EffectsMixin:
 
         ten_bit = rgb_frames[0].ndim == 2
         packed_hdr = hdr is not None and ten_bit and not plan.is_hybrid
-        if ten_bit:
-            # x2bgr10le words are nvvfx's RGB10A2 layout; set the alpha bits it expects
-            # (swscale writes 3 already, but the effect must never see anything else).
-            batch_cuda = (torch.from_numpy(np.stack(rgb_frames, axis=0)).cuda()
-                          | RGB10A2_ALPHA).view(torch.uint32)
-        elif torch.is_tensor(rgb_frames[0]):
-            # NVDEC decoded these straight into CUDA memory, so there is nothing to upload.
-            # PyNvVideoCodec 3 expands Main 10 RGB to the full uint16 range.
-            rgb_max = 65535.0 if rgb_frames[0].dtype == torch.uint16 else 255.0
-            batch_cuda = (
-                torch.stack(rgb_frames, dim=0)
-                .permute(0, 3, 1, 2)
-                .float()
-                .div(rgb_max)
-                .contiguous()
-            )
-        else:
-            # Upload uint8 and convert on the GPU: the float conversion used to run on the
-            # CPU and push 4x the bytes over PCIe. float32 x/255 is correctly rounded on
-            # both, so the values are identical.
-            batch_cuda = (
-                torch.from_numpy(np.stack(rgb_frames, axis=0))
-                .cuda()
-                .permute(0, 3, 1, 2)
-                .float()
-                .div(255.0)
-                .contiguous()
-            )
+        batch_cuda = _frames_to_cuda(rgb_frames)
 
         if plan.is_hybrid and not getattr(self, "_logged_hybrid", False):
             print(

@@ -34,6 +34,7 @@ def main() -> None:
     parser.add_argument("--container", default="mp4")
     parser.add_argument("--strength", type=float, default=1.0)
     parser.add_argument("--preprocess-strength", type=float, default=1.0)
+    parser.add_argument("--frame-generation", nargs="?", const="on", default="")
     args = parser.parse_args()
 
     suffix = os.path.splitext(args.input_name)[1].lower()
@@ -61,6 +62,7 @@ def main() -> None:
             container=args.container,
             strength=args.strength,
             preprocess_strength=args.preprocess_strength,
+            frame_generation=args.frame_generation,
         )
         print(f"run {attempt}: call {call.object_id}", flush=True)
         try:

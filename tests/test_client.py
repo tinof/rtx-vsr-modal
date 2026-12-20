@@ -96,6 +96,7 @@ def test_parse_args_defaults_and_flags(monkeypatch, tmp_path):
     assert args.container == "mp4"
     assert args.strength == 1.0
     assert args.preprocess_strength == 1.0
+    assert args.frame_generation == ""
     assert args.keep_aspect_ratio is False
     assert args.truehdr == "on"
 

@@ -57,7 +57,12 @@ NVENC_QUALITY_ARGS = [
 ]
 
 
-def _hevc_level(width: int, height: int) -> str | None:
+# HEVC MaxLumaSr (luma samples per second) of the level 5.x family, Table A.9.
+_HEVC_LEVEL_LUMA_RATE = {"5": 267_386_880, "5.0": 267_386_880, "5.1": 534_773_760,
+                         "5.2": 1_069_547_520}
+
+
+def _hevc_level(width: int, height: int, fps: float | None = None) -> str | None:
     """NVENC_LEVEL for outputs that fit level 5.x (up to 4096x2176), else None.
 
     Above 4K the driver picks the level (it chose 6.0 or 6.2 at 8K; with the ceiling
@@ -65,10 +70,38 @@ def _hevc_level(width: int, height: int) -> str | None:
     ceiling, a session at a different resolution than the previous job in the same warm
     container failed nvEncInitializeEncoder with error 8 (4K->8K and 8K->4K); a 1 s buffer
     fixed it for 4K, 1620p and 8K in both orders (2026-10-03).
+
+    `fps` is given only for frame-generated output, whose doubled rate can pass the
+    configured level's sample rate (4K above 64 fps at 5.1): the level then rises to 5.2,
+    and beyond that the driver picks. Without `fps` the answer is what it always was.
     """
-    if NVENC_LEVEL and width * height <= 8_912_896:  # level 5.x MaxLumaPs
+    if not NVENC_LEVEL or width * height > 8_912_896:  # level 5.x MaxLumaPs
+        return None
+    if fps is None:
         return NVENC_LEVEL
+    if NVENC_LEVEL not in _HEVC_LEVEL_LUMA_RATE:
+        return NVENC_LEVEL
+    rate = width * height * fps
+    for level in (NVENC_LEVEL, "5.2"):
+        if rate <= _HEVC_LEVEL_LUMA_RATE[level]:
+            return level
     return None
+
+
+def _frame_clock(fps: float, multiplier: int = 1) -> tuple[int, int, int, int]:
+    """(fps numerator, fps denominator, muxer time-base denominator, ticks per frame).
+
+    Without frame generation this is the clock both GPU paths always used: a 90 kHz time
+    base and the rounded tick count. A multiplied rate gets an exact clock instead, since
+    rounding is no longer harmless there: 59.94 fps is 1501.5 ticks of 90 kHz, and 1502
+    would run the picture 1.2 s late per hour against the source's audio.
+    """
+    fps_num, fps_den = Fraction(fps).limit_denominator(65535).as_integer_ratio()
+    if multiplier == 1:
+        return fps_num, fps_den, 90000, round(90000 * fps_den / fps_num)
+    fps_num *= multiplier
+    scale = -(-10000 // fps_num)  # keep the time base at 10 kHz or finer
+    return fps_num, fps_den, fps_num * scale, fps_den * scale
 
 
 def _ffmpeg_encode_command(
@@ -248,6 +281,7 @@ def _ffmpeg_decode_command(
     segment: "VideoSegment | None" = None,
     pts_log: str | None = None,
     pix_fmt: str = "rgb24",
+    lookahead: bool = False,
 ) -> list[str]:
     """rawvideo rgb24 decode of the whole input, or of one segment of it.
 
@@ -262,6 +296,9 @@ def _ffmpeg_decode_command(
     delivered frame, and _SegmentDecoder.finish() checks the first one is exactly the
     segment's start. Verified frame-exact (framemd5 against a full decode) on mkv, mp4,
     ts and m2ts, interlace-flagged H.264 and progressive H.264.
+
+    `lookahead` also delivers the frame at end_pts, the next segment's first frame:
+    frame generation needs it to fill the gap between this segment's last frame and it.
     """
     hwaccel = ["-hwaccel", "cuda"] if use_nvdec else []
     seek: list[str] = []
@@ -277,7 +314,9 @@ def _ffmpeg_decode_command(
             seek_seconds = max(0.0, start_seconds - 1.0)
             seek += ["-noaccurate_seek", "-ss", f"{seek_seconds:.6f}"]
         bounds = [f"start_pts={segment.start_pts}"] if segment.start_pts is not None else []
-        bounds += [f"end_pts={segment.end_pts}"] if segment.end_pts is not None else []
+        if segment.end_pts is not None:
+            # trim drops frames at or after end_pts, so one tick more keeps that frame.
+            bounds += [f"end_pts={segment.end_pts + (1 if lookahead else 0)}"]
         trim = f"trim={':'.join(bounds)}," if bounds else ""
     stats: list[str] = []
     if pts_log is not None:
@@ -413,8 +452,12 @@ class _SegmentDecoder:
     """
 
     def __init__(self, input_path: str, use_nvdec: bool, segment: VideoSegment,
-                 frame_bytes: int, scratch_dir: Path, pix_fmt: str = "rgb24") -> None:
+                 frame_bytes: int, scratch_dir: Path, pix_fmt: str = "rgb24",
+                 lookahead: bool = False) -> None:
         self.segment = segment
+        # True when the last delivered frame is the next segment's first (see
+        # _ffmpeg_decode_command); the last segment has no such frame.
+        self.lookahead = lookahead and segment.end_pts is not None
         self.frame_bytes = frame_bytes
         self.stop = threading.Event()
         self.pts_log = scratch_dir / f"segment-{segment.index:05d}.pts"
@@ -423,7 +466,8 @@ class _SegmentDecoder:
         try:
             self.proc = subprocess.Popen(
                 _ffmpeg_decode_command(
-                    input_path, use_nvdec, segment, self.pts_log.as_posix(), pix_fmt
+                    input_path, use_nvdec, segment, self.pts_log.as_posix(), pix_fmt,
+                    self.lookahead,
                 ),
                 stdout=subprocess.PIPE,
                 stderr=self.log_handle,
@@ -475,17 +519,21 @@ class _SegmentDecoder:
         if return_code != 0:
             raise RuntimeError(f"ffmpeg decode of segment {self.segment.index} failed: {tail}")
         pts = [int(value) for value in self.pts_log.read_text().split()]
-        start = self.segment.start_pts
+        start, end = self.segment.start_pts, self.segment.end_pts
+        # With lookahead the last frame is the next segment's keyframe, not ours.
+        own = pts[:-1] if self.lookahead else pts
         problem = None
         if len(pts) != frame_count:
             problem = f"logged {len(pts)} frames but delivered {frame_count}"
-        elif frame_count == 0:
+        elif not own:
             problem = "no frames decoded"
         elif start is not None and pts[0] != start:
             # The seek landed after the segment's keyframe: frames would be lost.
             problem = f"first frame pts {pts[0]}, expected the keyframe at {start}"
-        elif self.segment.end_pts is not None and max(pts) >= self.segment.end_pts:
-            problem = f"frame pts {max(pts)} is past the segment end {self.segment.end_pts}"
+        elif end is not None and max(own) >= end:
+            problem = f"frame pts {max(own)} is past the segment end {end}"
+        elif self.lookahead and pts[-1] != end:
+            problem = f"last frame pts {pts[-1]}, expected the next segment's keyframe at {end}"
         if problem:
             raise RuntimeError(f"Segment {self.segment.index} decode is not frame-exact: {problem}. {tail}")
 
@@ -539,7 +587,8 @@ def _nvenc_encoder_kwargs() -> dict[str, str]:
     )
 
 
-def _create_hevc_encoders(count: int, width: int, height: int) -> list:
+def _create_hevc_encoders(count: int, width: int, height: int,
+                          fps: float | None = None) -> list:
     """Up to `count` identically configured NVENC sessions, ceiling restored, same SPS.
 
     Every session of one job must emit byte-identical parameter sets: FFmpegMuxer strips
@@ -547,10 +596,17 @@ def _create_hevc_encoders(count: int, width: int, height: int) -> list:
     file has one hvcC, so a segment encoded under different parameters would be decoded
     against the wrong ones. Probed 2026-10-04: at the explicit level all sessions match.
     Returns fewer sessions (with a WARNING) only if a no-level fallback cannot match.
+
+    `fps` is the output rate of a frame-generated job. Without it the session assumes
+    30 fps, as it always has; at 60 fps the bitrate ceiling would then allow twice the
+    bits per second. Probed 2026-12-20: `fps="60"` sets frameRateNum and changes only the
+    SPS timing fields.
     """
     import PyNvVideoCodec as nvc
 
     kwargs = _nvenc_encoder_kwargs()
+    if fps is not None:
+        kwargs["fps"] = str(round(fps))
 
     def create(level: str | None):
         for attempt in range(1, NVENC_CREATE_ATTEMPTS + 1):
@@ -576,7 +632,7 @@ def _create_hevc_encoders(count: int, width: int, height: int) -> list:
                 raise RuntimeError("NVENC Reconfigure() refused the bitrate ceiling.")
         return encoder
 
-    level = _hevc_level(width, height)
+    level = _hevc_level(width, height, fps)
     try:
         encoders = [create(level) for _ in range(count)]
     except Exception as exc:  # noqa: BLE001

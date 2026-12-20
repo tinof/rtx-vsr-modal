@@ -26,7 +26,6 @@ from rtx_vsr.config import (
     GPU_TYPE,
     JOBS_DIR,
     MAX_BATCH,
-    MAX_OUTPUT_EDGE,
     NVENC_AQ_STRENGTH,
     NVENC_BFRAMES,
     NVENC_CQ,
@@ -45,6 +44,7 @@ from rtx_vsr.config import (
     WORKER_CONCURRENCY,
     WORKER_CPU,
     WORKER_MAX_CONTAINERS,
+    FrameGenerationRequestError,
     OutputDimensionExceededError,
     OutputIntegrityError,
     PlannedDimensions,
@@ -52,6 +52,7 @@ from rtx_vsr.config import (
     UpscaleType,
     _is_video,
     _normalize_container,
+    _normalize_frame_generation,
     _normalize_quality,
     _normalize_resize_type,
     _normalize_strength,
@@ -87,6 +88,7 @@ from rtx_vsr.hdr import (
     parse_hdr_settings,
     patch_cll_sei,
 )
+from rtx_vsr.requests import _failure_detail, _validate_upscale_request
 from rtx_vsr.uploads import check_complete
 from rtx_vsr.video import _VideoMixin
 from rtx_vsr.video_gpu import _VideoGpuMixin
@@ -416,6 +418,7 @@ class UpscaleWorker(_EffectsMixin, _VideoGpuMixin, _VideoSegmentedMixin, _VideoM
         container: str = "mp4",
         strength: float = 1.0,
         preprocess_strength: float = 1.0,
+        frame_generation: str = "",
     ) -> dict[str, str]:
         self._logged_hybrid = False
         self._logged_preprocess = False
@@ -462,9 +465,15 @@ class UpscaleWorker(_EffectsMixin, _VideoGpuMixin, _VideoSegmentedMixin, _VideoM
                     preprocess_strength, "preprocess_strength"
                 ),
             }
+            generation = _normalize_frame_generation(frame_generation)
             if _is_video(input_name, mime_type):
                 output_name, media_type = self._upscale_video(
-                    *args, scratch_dir=scratch_dir, hdr=hdr, container=container, **effect
+                    *args, scratch_dir=scratch_dir, hdr=hdr, container=container, **effect,
+                    frame_generation=generation,
+                )
+            elif generation:
+                raise FrameGenerationRequestError(
+                    "Frame generation request: frame_generation applies to video inputs only."
                 )
             elif hdr is not None:
                 raise HdrRequestError("HDR10 request: TrueHDR output is for video inputs only.")
@@ -493,59 +502,6 @@ class UpscaleWorker(_EffectsMixin, _VideoGpuMixin, _VideoSegmentedMixin, _VideoM
                 jobs_volume.commit()
 
         return {"job_id": job_id, "output_name": output_name, "media_type": media_type}
-
-
-def _validate_upscale_request(input_name: str, mime_type: str | None, params: dict) -> None:
-    """Raise ValueError for a request the worker would refuse, before any GPU time is spent."""
-    if _normalize_quality(params["quality"]) not in UPSCALE_QUALITIES:
-        raise ValueError(
-            f"quality must be an upscaling mode {sorted(UPSCALE_QUALITIES)}; "
-            f"same-resolution modes belong in `preprocess`."
-        )
-    preprocess = params["preprocess"]
-    if preprocess and _normalize_quality(preprocess) not in SAME_RES_QUALITIES:
-        raise ValueError(
-            f"preprocess must be a same-resolution mode {sorted(SAME_RES_QUALITIES)}."
-        )
-    width, height = params["width"], params["height"]
-    if _normalize_resize_type(params["resize_type"]) == UpscaleType.SCALE_BY:
-        if params["scale"] < 1.0:
-            raise ValueError("Scale must be >= 1.0 when resize_type is scale by multiplier.")
-    else:
-        if width < 1 or height < 1:
-            raise ValueError("Output dimensions must be positive.")
-        if width > MAX_OUTPUT_EDGE or height > MAX_OUTPUT_EDGE:
-            raise ValueError(
-                f"Output dimension exceeds maximum supported edge of {MAX_OUTPUT_EDGE} (got {width}x{height})."
-            )
-    is_video = _is_video(input_name, mime_type)
-    hdr = parse_hdr_settings(params["truehdr"], params["master_display"], params["max_cll"])
-    if hdr is not None and not is_video:
-        raise ValueError("truehdr (HDR10 output) is for video inputs only.")
-    if _normalize_container(params["container"]) != "mp4" and not is_video:
-        raise ValueError("container applies to video inputs only.")
-    _normalize_strength(params["strength"])
-    _normalize_strength(params["preprocess_strength"], "preprocess_strength")
-
-
-def _failure_detail(exc: BaseException) -> tuple[int, str]:
-    """The HTTP status and detail for a failed job: 400 for a bad request, 500 otherwise."""
-    msg = str(exc)
-    if (
-        isinstance(exc, (UpscaleOnlyError, OutputDimensionExceededError, HdrRequestError,
-                         ContainerRequestError))
-        or "HDR10 request:" in msg
-        or "Container request:" in msg
-        or "Unsupported container" in msg
-        or "must be between 0.0 and 1.0" in msg
-        or "Upscaling only" in msg
-        or "Output dimension exceeds" in msg
-        or "Unsupported resize type" in msg
-        or "Output dimensions must be positive" in msg
-        or "Scale must be >= 1.0" in msg
-    ):
-        return 400, msg
-    return 500, f"Upscaling failed: {exc}"
 
 
 # A parts upload is joined here, on a CPU container: a web request may last only 150 s, and
@@ -627,6 +583,9 @@ def api():  # noqa: PLR0915 -- E1.13
         # VideoSuperRes effect strength, 0.0-1.0, for the upscale and the preprocess pass.
         strength: float = Form(1.0),
         preprocess_strength: float = Form(1.0),
+        # Video only. Empty = the source frame rate, unchanged. "on" doubles it with one
+        # generated frame between each pair; LOW, MEDIUM or HIGH pick the model (on = HIGH).
+        frame_generation: str = Form(""),
     ):
         if (file is None) == (not upload_id):
             raise HTTPException(status_code=400, detail="Send exactly one of file and upload_id.")
@@ -636,6 +595,7 @@ def api():  # noqa: PLR0915 -- E1.13
             "preprocess": preprocess or None, "truehdr": truehdr,
             "master_display": master_display, "max_cll": max_cll, "container": container,
             "strength": strength, "preprocess_strength": preprocess_strength,
+            "frame_generation": frame_generation,
         }
         upload = None
         if file is None:
