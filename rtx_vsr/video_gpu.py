@@ -3,7 +3,6 @@ import queue
 import subprocess
 import threading
 import time
-from fractions import Fraction
 from pathlib import Path
 
 from rtx_vsr.codecs import (
@@ -11,6 +10,7 @@ from rtx_vsr.codecs import (
     _create_hevc_encoders,
     _EncoderStats,
     _ffmpeg_decode_command,
+    _frame_clock,
     _is_ten_bit_sdr,
     _nvdec_can_decode,
     _probe_decode_hints,
@@ -19,6 +19,7 @@ from rtx_vsr.codecs import (
     _stop_reader,
 )
 from rtx_vsr.config import (
+    FRAME_MULTIPLIER,
     GPU_DECODER,
     OUTPUT_CONTAINERS,
     _batch_size_for_output,
@@ -53,6 +54,7 @@ class _VideoGpuMixin:
         container: str = "mp4",
         strength: float = 1.0,
         preprocess_strength: float = 1.0,
+        frame_generation: str | None = None,
     ) -> tuple[str, str]:
         """GPU-resident output path: VSR result goes to NVENC without touching the host.
 
@@ -115,20 +117,26 @@ class _VideoGpuMixin:
         thdr = self._true_hdr(hdr, plan, ten_bit) if hdr else None
         sei = hdr10_sei_nals(hdr) if hdr else b""
         levels = _HdrLightLevels("cuda") if hdr else None
+        # Frame generation runs at the source size on the decoded frames; its effect is
+        # loaded here with the others, before the encoder exists.
+        generator = self._frame_generator(frame_generation, in_width, in_height, ten_bit)
+        multiplier = FRAME_MULTIPLIER if generator else 1
 
         # Settings, level policy, error-8 retries and the bitrate ceiling all live in the
         # shared factory, so this path and the parallel one cannot drift apart.
-        encoder = _create_hevc_encoders(1, plan.output_width, plan.output_height)[0]
-        fps_num, fps_den = Fraction(fps).limit_denominator(65535).as_integer_ratio()
+        encoder = _create_hevc_encoders(
+            1, plan.output_width, plan.output_height, fps * multiplier if generator else None,
+        )[0]
+        fps_num, fps_den, time_base, pts_increment = _frame_clock(fps, multiplier)
         muxer = nvc.FFmpegMuxer(
             video_only_path.as_posix(), nvc.MP4, "hevc",
             plan.output_width, plan.output_height, fps_num, fps_den,
-            1, 90000, encoder.GetSequenceParams(),
+            1, time_base, encoder.GetSequenceParams(),
         )
         # No source container is muxed here, so Finalize() needs the per-frame tick count
         # to rebuild display-order PTS. Without it, B-frame reordering silently drops the
         # tail frames (measured: 98 of 100).
-        muxer.SetUniformPtsIncrement(round(90000 * fps_den / fps_num))
+        muxer.SetUniformPtsIncrement(pts_increment)
 
         # In-process NVDEC keeps decoded frames in CUDA memory, so the last host
         # round-trip disappears and the pipeline is GPU-resident end to end. Probed at
@@ -235,7 +243,8 @@ class _VideoGpuMixin:
             reader = threading.Thread(target=_read_frames, daemon=True)
             reader.start()
 
-        frame_count = 0
+        frame_count = 0  # source frames decoded
+        encoded = 0  # frames handed to the encoder: frame_count, or twice it
         packet_count = 0
         stats = _EncoderStats()
         decode_seconds = 0.0
@@ -315,6 +324,14 @@ class _VideoGpuMixin:
                 else:
                     yield item
 
+        def _queue(ready) -> None:
+            nonlocal encoded
+            for item in ready:
+                rgb_batch.append(item)
+                encoded += 1
+                if len(rgb_batch) >= batch_limit:
+                    _flush(sr, pre)
+
         try:
             frames = _decoded_frames()
             while True:
@@ -322,12 +339,19 @@ class _VideoGpuMixin:
                 frame = next(frames, None)
                 decode_seconds += time.perf_counter() - decode_start
                 if frame is None:
+                    if generator:
+                        _queue(generator.finish())
                     _flush(sr, pre)
                     break
-                rgb_batch.append(frame)
                 frame_count += 1
-                if len(rgb_batch) >= batch_limit:
-                    _flush(sr, pre)
+                if generator:
+                    # Generation is inference: the previous frame and the new one between.
+                    infer_start = time.perf_counter()
+                    ready = generator.push(frame)
+                    infer_seconds += time.perf_counter() - infer_start
+                    _queue(ready)
+                else:
+                    _queue([frame])
         finally:
             if decoder_proc is not None:
                 with contextlib.suppress(Exception):
@@ -352,9 +376,14 @@ class _VideoGpuMixin:
                     "utf-8", errors="replace"
                 )
             raise ValueError(f"Uploaded video has no decodable frames. {decode_tail}")
-        if packet_count != frame_count:
+        if encoded != frame_count * multiplier:
             raise RuntimeError(
-                f"Encoder returned {packet_count} packets for {frame_count} frames; "
+                f"Frame generation produced {encoded} frames from {frame_count} source "
+                f"frames; expected {frame_count * multiplier}."
+            )
+        if packet_count != encoded:
+            raise RuntimeError(
+                f"Encoder returned {packet_count} packets for {encoded} frames; "
                 "output would be missing frames."
             )
         light = None
@@ -373,12 +402,13 @@ class _VideoGpuMixin:
 
         elapsed = max(time.perf_counter() - started, 1e-6)
         print(
-            f"Video done: {frame_count} frames in {elapsed:.1f}s = {frame_count / elapsed:.1f} fps "
+            f"Video done: {encoded} frames in {elapsed:.1f}s = {encoded / elapsed:.1f} fps "
             f"(decode-wait {100 * decode_seconds / elapsed:.0f}%, "
             f"infer {100 * infer_seconds / elapsed:.0f}%, "
             f"encode {100 * encode_seconds / elapsed:.0f}%; "
             f"nvdec={'in-process' if gpu_decoder is not None else ('yes' if use_nvdec else 'no')}, "
-            f"{_EncoderStats.summary([stats], frame_count)}, batch={batch_limit}, gpu-encoder=yes{', 10-bit' if ten_bit else ''}"
-            f"{', hdr=' + hdr.describe() if hdr else ''})"
+            f"{_EncoderStats.summary([stats], encoded)}, batch={batch_limit}, gpu-encoder=yes{', 10-bit' if ten_bit else ''}"
+            f"{', hdr=' + hdr.describe() if hdr else ''}"
+            f"{f', frame-generation={frame_generation} ({frame_count} source frames at {fps:g} fps)' if generator else ''})"
         )
         return output_name, OUTPUT_CONTAINERS[container]

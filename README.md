@@ -125,6 +125,7 @@ The first job in a fresh container also pays about 10 to 14 s of NGX initializat
 | `--strength`, `--preprocess-strength` | `1.0` | Effect strength, 0.0 to 1.0. Lower values blend the model's effect back towards a plain resample. |
 | `--truehdr [settings]` | off | SDR to HDR10 output for video. See [HDR10 output](#hdr10-output-truehdr). |
 | `--master-display`, `--max-cll` | see HDR10 | HDR10 static metadata. |
+| `--frame-generation [mode]` | off | Video only: double the frame rate (30 fps becomes 60). See [Frame generation](#frame-generation). |
 | `--container` | `mp4` | `mkv` copies the source's audio, subtitles and chapters as they are. |
 | `--call-id` | | Resume waiting for a job that was already submitted. |
 | `--timeout`, `--poll-interval` | 3 h, 5 s | How long and how often to poll. |
@@ -314,6 +315,22 @@ therefore decodes these inputs through ffmpeg's NVDEC path, which weaves the fie
 losslessly, and logs a warning saying so. Truly interlaced 50i/60i video would need a real
 deinterlacer, which is not included.
 
+### Frame generation
+
+`--frame-generation` (form field `frame_generation`) doubles a video's frame rate. It inserts
+one generated frame between each pair of source frames, so 30 fps becomes 60 with the same
+duration. It uses the NVIDIA VFX SDK's Video Frame Generation effect from the pinned
+`nvidia-vfx` 0.2.1.0. `on` picks the `HIGH` model; `LOW` and `MEDIUM` are faster.
+
+- Generation runs at source size, before preprocess, VSR and TrueHDR.
+- On a detected shot change the effect repeats the previous frame instead of morphing.
+  On the test clip `HIGH` detected every cut and dissolve; `MEDIUM` morphed through two
+  dissolves.
+- The last source frame is shown for two output frames.
+- Images and the piped fallback (no GPU encoder) reject it with `400`.
+- Cost: 1080p30 to 2160p60 took about 2.1x the GPU time per source second, and the file
+  was about 1.6x larger (measured 2026-12-20).
+
 ### Encoder settings
 
 The quality point was chosen on 2026-10-03 by VMAF against a lossless encode of the same VSR
@@ -404,7 +421,9 @@ curl -X POST "$ENDPOINT/upscale" \
 
 The form fields match the client options: `resize_type`, `scale`, `width`, `height`,
 `keep_aspect_ratio`, `quality`, `preprocess`, `strength`, `preprocess_strength`, `truehdr`
-(`on` or a `contrast=…,maxluminance=…` list), `master_display`, `max_cll` and `container`.
+(`on` or a `contrast=…,maxluminance=…` list), `master_display`, `max_cll`, `container` and
+`frame_generation` (`on`, `LOW`, `MEDIUM` or `HIGH`; empty or `off` leaves the frame rate
+alone).
 
 Poll for the result. While the job runs this returns HTTP 202; when it is done it returns the
 file:

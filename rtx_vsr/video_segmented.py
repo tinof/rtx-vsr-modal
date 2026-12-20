@@ -4,13 +4,13 @@ import tempfile
 import threading
 import time
 from concurrent.futures import FIRST_EXCEPTION, wait
-from fractions import Fraction
 from pathlib import Path
 
 from rtx_vsr.codecs import (
     VideoSegment,
     _create_hevc_encoders,
     _EncoderStats,
+    _frame_clock,
     _is_ten_bit_sdr,
     _nvdec_can_decode,
     _probe_decode_hints,
@@ -18,6 +18,7 @@ from rtx_vsr.codecs import (
     _SegmentDecoder,
 )
 from rtx_vsr.config import (
+    FRAME_MULTIPLIER,
     NVENC_SESSIONS,
     OUTPUT_CONTAINERS,
     _batch_size_for_output,
@@ -54,6 +55,7 @@ class _VideoSegmentedMixin:
         container: str = "mp4",
         strength: float = 1.0,
         preprocess_strength: float = 1.0,
+        frame_generation: str | None = None,
     ) -> tuple[str, str]:
         """Parallel NVENC sessions over keyframe-aligned segments (see NVENC_SESSIONS).
 
@@ -66,6 +68,12 @@ class _VideoSegmentedMixin:
         routed to segment muxers by the session's input index. EndEncode() runs once,
         after the worker's last segment; flushing per segment measured 37.4 fps against
         44.0 on one worker (2026-10-04).
+
+        With frame generation each worker also owns one generator, and every segment's
+        decoder delivers the next segment's first frame as well: the frame between a
+        segment's last frame and that one is generated here, so seams get the same
+        in-between frame as any other pair. A segment then encodes exactly twice its
+        source frames.
         """
         import numpy as np
         import PyNvVideoCodec as nvc
@@ -101,8 +109,8 @@ class _VideoSegmentedMixin:
                 "WARNING: NVDEC cannot decode this input (unsupported codec or pixel "
                 "format); falling back to CPU decoding, which is slower."
             )
-        fps_num, fps_den = Fraction(fps).limit_denominator(65535).as_integer_ratio()
-        pts_increment = round(90000 * fps_den / fps_num)
+        multiplier = FRAME_MULTIPLIER if frame_generation else 1
+        fps_num, fps_den, time_base, pts_increment = _frame_clock(fps, multiplier)
         force_idr = int(nvc.NV_ENC_PIC_FLAGS.FORCEIDR)
 
         sessions = min(NVENC_SESSIONS, len(segments))
@@ -134,6 +142,8 @@ class _VideoSegmentedMixin:
                                               preprocess_strength)
                 thdr = self._true_hdr(hdr, plan, ten_bit) if hdr else None
                 levels = _HdrLightLevels("cuda") if hdr else None
+                generator = self._frame_generator(frame_generation, in_width, in_height,
+                                                  ten_bit)
                 light_levels[slot] = levels
                 with stage_lock:
                     effect_seconds[slot] = time.perf_counter() - effect_start
@@ -142,7 +152,7 @@ class _VideoSegmentedMixin:
                 # can overlap encoder creation.
                 first = _SegmentDecoder(
                     input_path.as_posix(), use_nvdec, segments[slot], frame_bytes, scratch_dir,
-                    decode_format,
+                    decode_format, lookahead=generator is not None,
                 )
                 decoders.append(first)
                 loaded[slot].set()
@@ -183,7 +193,7 @@ class _VideoSegmentedMixin:
                         return None
                     decoder = _SegmentDecoder(
                         input_path.as_posix(), use_nvdec, mine[position], frame_bytes, scratch_dir,
-                        decode_format,
+                        decode_format, lookahead=generator is not None,
                     )
                     decoders.append(decoder)
                     return decoder
@@ -195,7 +205,7 @@ class _VideoSegmentedMixin:
                     muxer = nvc.FFmpegMuxer(
                         segment_paths[segment.index].as_posix(), nvc.MP4, "hevc",
                         plan.output_width, plan.output_height, fps_num, fps_den,
-                        1, 90000, encoder.GetSequenceParams(),
+                        1, time_base, encoder.GetSequenceParams(),
                     )
                     # See _upscale_video_gpu: Finalize() rebuilds display-order PTS.
                     muxer.SetUniformPtsIncrement(pts_increment)
@@ -228,24 +238,50 @@ class _VideoSegmentedMixin:
                         encode_seconds += time.perf_counter() - encode_start
                         batch.clear()
 
+                    def queue(ready) -> None:
+                        for item in ready:
+                            batch.append(item)
+                            if len(batch) >= batch_limit:
+                                flush()
+
                     frames = current.frames()
+                    delivered = 0
                     while not stop.is_set():
                         wait_start = time.perf_counter()
                         buffer = next(frames, None)
                         decode_wait += time.perf_counter() - wait_start
                         if buffer is None:
                             break
-                        batch.append(
+                        delivered += 1
+                        frame = (
                             np.frombuffer(buffer, dtype="<i4").reshape(in_height, in_width)
                             if ten_bit else
                             np.frombuffer(buffer, dtype=np.uint8).reshape(in_height, in_width, 3)
                         )
-                        if len(batch) >= batch_limit:
-                            flush()
+                        if generator:
+                            infer_start = time.perf_counter()
+                            ready = generator.push(frame)
+                            infer_seconds += time.perf_counter() - infer_start
+                            queue(ready)
+                        else:
+                            queue([frame])
                     if stop.is_set():
                         return
+                    source_frames = delivered
+                    if generator and current.lookahead:
+                        # The last frame was the next segment's first; it is encoded there.
+                        generator.drop_lookahead()
+                        source_frames -= 1
+                    elif generator:
+                        queue(generator.finish())
                     flush()
-                    current.finish(frame_count)
+                    current.finish(delivered)
+                    if frame_count != source_frames * multiplier:
+                        raise RuntimeError(
+                            f"Segment {segment.index} encoded {frame_count} frames from "
+                            f"{source_frames} source frames; expected "
+                            f"{source_frames * multiplier}."
+                        )
                     entry[2] = frame_count
                     session_frames += frame_count
                     segment_frames[segment.index] = frame_count
@@ -292,7 +328,10 @@ class _VideoSegmentedMixin:
                 effects_done = time.perf_counter()
                 if not stop.is_set():
                     encoders.extend(
-                        _create_hevc_encoders(sessions, plan.output_width, plan.output_height)
+                        _create_hevc_encoders(
+                            sessions, plan.output_width, plan.output_height,
+                            fps * multiplier if frame_generation else None,
+                        )
                     )
                 setup_done = time.perf_counter()
             except BaseException:
@@ -345,7 +384,8 @@ class _VideoSegmentedMixin:
             f"infer {100 * stage_seconds['infer'] / worker_seconds:.0f}%, "
             f"encode {100 * stage_seconds['encode'] / worker_seconds:.0f}%; "
             f"nvdec={'yes' if use_nvdec else 'no'}, batch={batch_limit}, gpu-encoder=yes"
-            f"{', 10-bit' if ten_bit else ''}{', hdr=' + hdr.describe() if hdr else ''}; "
+            f"{', 10-bit' if ten_bit else ''}{', hdr=' + hdr.describe() if hdr else ''}"
+            f"{f', frame-generation={frame_generation} ({frame_count // multiplier} source frames at {fps:g} fps)' if frame_generation else ''}; "
             f"{_EncoderStats.summary(stats, frame_count)}; "
             f"peak RSS {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1048576:.1f} GiB)"
         )

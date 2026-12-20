@@ -868,3 +868,50 @@ At [Modal list prices](https://modal.com/pricing) on the test date, the GPU,
 six CPU cores and 24 GiB cost an estimated $0.00107388 per second together.
 Both warm builds cost about $0.019 per 1,000 frames at those worker rates,
 excluding cold starts, idle time, storage and transfer.
+
+## Frame generation (2x frame rate): measured 2026-12-20
+
+RTX PRO 6000 Blackwell, driver 620.70.10. Sample: 91 s of 1080p30 H.264 MMA footage, 2732 frames.
+
+### Per generated frame (`probe_frame_generation.py`)
+
+| Size | LOW | MEDIUM | HIGH |
+|---|---|---|---|
+| 1920x1080 | 0.61 ms | 1.43 ms | 5.81 ms |
+| 3840x2160 | 1.16 ms | 2.05 ms | 6.68 ms |
+
+RGB10A2 input works: alpha comes back as 3, and the output scored 56.7 dB against the 8-bit path.
+
+### Model quality by decimation
+
+Each model generated the middle of frames a and c and was scored against the real frame b (PSNR on BT.709 luma, n=1498). This doubles the real motion per step, so it ranks the models and does not predict absolute 2x quality.
+
+| Method | Mean | Fastest quarter |
+|---|---|---|
+| HIGH | 28.86 dB | 25.88 dB |
+| MEDIUM | 28.69 dB | 25.73 dB |
+| LOW | 28.24 dB | 25.27 dB |
+| Plain blend | 24.39 dB | 21.44 dB |
+| Repeat a frame | 21.63 dB | |
+
+HIGH was best on 1041 of 1498 triplets, so it is the default for `on`. Generating at source size and then running VSR scored 28.74 dB (HIGH), against 28.67 for VSR first and generating at 4K. Generation therefore runs before VSR.
+
+### Shot changes, statelessness, threads
+
+- The effect's own shot-change detection (on by default) fired on 10 of 2731 pairs with HIGH and 6 with MEDIUM. The 4 MEDIUM missed were two dissolves, which it morphed.
+- On a detected change it returns a copy of the previous frame. Normal motion reached 0.108 mean absolute difference; detected changes started at 0.123.
+- The effect is stateless: the same pairs in reverse order gave identical hashes.
+- Four threads, each with its own effect, matched a one-thread reference exactly on 60 generated and 60 upscaled frames.
+
+### End to end (bench app, 1080p30 to 2160p60, HIGHBITRATE_ULTRA, HIGH, warm, one container)
+
+| Job | With frame generation | Without |
+|---|---|---|
+| Segmented, 91 s | 5464 frames, 74.9 s, 73.0 fps (encode 78.2) | 2732 frames, 34.9 s, 78.3 fps |
+| Single session, 14 s | 844 frames, 20.6 s, 41.1 fps | 422 frames, 39.5 fps |
+| Segmented TrueHDR + mkv, 91 s | 5464 frames, 88.1 s, 62.0 fps | |
+| Segmented output size | 713.6 MB, mean QP 15.72 | 441.6 MB, mean QP 16.37 |
+
+That is about 2.1x the GPU time per source second. Output was 60/1 fps at level 153, with the same 91.067 s duration and HDR10 SEI on 24 of 24 keyframes. Two runs each were byte-identical.
+
+Not tested: the HTTP path through the web tier, and sources other than 30 fps.

@@ -18,6 +18,7 @@ from rtx_vsr.codecs import (
 )
 from rtx_vsr.config import (
     GPU_ENCODER,
+    FrameGenerationRequestError,
     MAX_HDR_OUTPUT_PIXELS,
     NVENC_SESSIONS,
     OUTPUT_CONTAINERS,
@@ -46,10 +47,18 @@ class _VideoMixin:
         container: str = "mp4",
         strength: float = 1.0,
         preprocess_strength: float = 1.0,
+        frame_generation: str | None = None,
     ) -> tuple[str, str]:
         import numpy as np
 
         gpu_path = GPU_ENCODER and self.encoder == "hevc_nvenc"
+        if frame_generation and not gpu_path:
+            # Fail before any GPU work rather than hand back the source frame rate.
+            raise FrameGenerationRequestError(
+                "Frame generation request: it needs the GPU encoder path "
+                f"(encoder={self.encoder}, MODAL_GPU_ENCODER={int(GPU_ENCODER)}); the piped "
+                "fallback keeps the source frame rate."
+            )
         if hdr is not None:
             # Fail before any GPU work rather than hand back SDR, or HDR made from HDR.
             if not gpu_path:
@@ -81,12 +90,12 @@ class _VideoMixin:
                 return self._upscale_video_segmented(
                     input_path, output_dir, stem, segments, resize_type, scale, width,
                     height, quality, keep_aspect_ratio, preprocess, scratch_dir, hdr,
-                    container, strength, preprocess_strength,
+                    container, strength, preprocess_strength, frame_generation,
                 )
             return self._upscale_video_gpu(
                 input_path, output_dir, stem, resize_type, scale, width, height,
                 quality, keep_aspect_ratio, preprocess, scratch_dir, hdr,
-                container, strength, preprocess_strength,
+                container, strength, preprocess_strength, frame_generation,
             )
 
         output_name = f"{stem}_upscaled.{container}"

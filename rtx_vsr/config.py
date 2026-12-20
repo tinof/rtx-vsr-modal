@@ -175,6 +175,37 @@ def _normalize_container(raw_container: str | None) -> str:
     return normalized
 
 
+# Frame generation (nvvfx.VideoFrameGeneration) puts one generated frame between each
+# pair of source frames, so the output runs at twice the source frame rate. The names
+# are the SDK's three models. HIGH is the default by measurement (2026-12-20, 1080p30
+# MMA, scripts/probe_frame_generation.py): closest to the real in-between frame, and the
+# only model whose shot-change detection held back all ten cuts and dissolves of the
+# clip; MEDIUM generated a morph across four of them. It costs 5.8 ms per frame at
+# 1080p against 1.4 for MEDIUM, far below the encoder's share.
+FRAME_GENERATION_MODES = ("LOW", "MEDIUM", "HIGH")
+FRAME_GENERATION_DEFAULT = "HIGH"
+FRAME_MULTIPLIER = 2
+
+
+class FrameGenerationRequestError(ValueError):
+    """A frame-generation request that cannot be honoured (reported as HTTP 400)."""
+
+
+def _normalize_frame_generation(raw_mode: str | None) -> str | None:
+    """None for off; else the model name. "on" and "2x" select the default model."""
+    normalized = (raw_mode or "").strip().upper()
+    if normalized in ("", "OFF"):
+        return None
+    if normalized in ("ON", "2X"):
+        return FRAME_GENERATION_DEFAULT
+    if normalized not in FRAME_GENERATION_MODES:
+        raise ValueError(
+            f"Unsupported frame_generation: {raw_mode}. Choose on, off or one of "
+            f"{list(FRAME_GENERATION_MODES)}."
+        )
+    return normalized
+
+
 def _normalize_strength(raw_strength: float, name: str = "strength") -> float:
     """VideoSuperRes effect strength: 1.0 is the full effect, lower values blend it back."""
     strength = float(raw_strength)

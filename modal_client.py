@@ -294,6 +294,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Effect strength of the --preprocess pass, 0.0-1.0.",
     )
     parser.add_argument(
+        "--frame-generation", nargs="?", const="on", default="",
+        help="Video only: double the frame rate with one generated frame between each "
+             "pair (30 fps becomes 60). 'on' uses the HIGH model; LOW, MEDIUM or HIGH "
+             "pick one. Default: off.",
+    )
+    parser.add_argument(
         "--no-keep-aspect-ratio",
         action="store_false",
         dest="keep_aspect_ratio",
@@ -408,6 +414,7 @@ def _submit_or_raise(
         "container": args.container,
         "strength": str(args.strength),
         "preprocess_strength": str(args.preprocess_strength),
+        "frame_generation": args.frame_generation,
     }
 
     try:
