@@ -465,13 +465,12 @@ class UpscaleWorker(_EffectsMixin, _VideoGpuMixin, _VideoSegmentedMixin, _VideoM
                     preprocess_strength, "preprocess_strength"
                 ),
             }
-            generation = _normalize_frame_generation(frame_generation)
             if _is_video(input_name, mime_type):
                 output_name, media_type = self._upscale_video(
                     *args, scratch_dir=scratch_dir, hdr=hdr, container=container, **effect,
-                    frame_generation=generation,
+                    frame_generation=_normalize_frame_generation(frame_generation),
                 )
-            elif generation:
+            elif _normalize_frame_generation(frame_generation):
                 raise FrameGenerationRequestError(
                     "Frame generation request: frame_generation applies to video inputs only."
                 )
