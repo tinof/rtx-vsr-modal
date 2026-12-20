@@ -40,6 +40,7 @@ from rtx_vsr.config import (
     SAME_RES_QUALITIES,
     SEGMENT_SECONDS,
     SEGMENTED_MIN_SECONDS,
+    UPLOAD_JOB_TIMEOUT_SECONDS,
     UPSCALE_QUALITIES,
     WORKER_CONCURRENCY,
     WORKER_CPU,
@@ -507,7 +508,7 @@ class UpscaleWorker(_EffectsMixin, _VideoGpuMixin, _VideoSegmentedMixin, _VideoM
 # call id answers /status and /result exactly as a direct upload's call id does.
 @app.function(
     image=web_image,
-    timeout=WORKER_TIMEOUT_SECONDS + 1800,
+    timeout=UPLOAD_JOB_TIMEOUT_SECONDS,
     memory=2048,
     volumes={str(JOBS_DIR): jobs_volume},
 )
