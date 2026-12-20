@@ -74,16 +74,26 @@ ENCODER_KWARGS = dict(
 
 
 def _read_frames(proc, size: int):
-    """Yield `size`-byte frames from the decoder's stdout until it ends."""
+    """Yield `size`-byte frames from the decoder's stdout until it ends.
+
+    A decoder that ends its output with a failing exit status raises, so a case never scores
+    a partial clip as if it were whole. Closing the generator early kills the decoder, and
+    that is not reported.
+    """
+    ended = False
     try:
         while True:
             buffer = proc.stdout.read(size)
             if len(buffer) < size:
-                return
+                ended = True
+                break
             yield buffer
     finally:
-        proc.kill()
-        proc.wait()
+        if not ended:
+            proc.kill()
+        status = proc.wait()
+    if status:
+        raise RuntimeError(f"decoder ended with exit status {status}")
 
 
 def _largest_undetected(rows, count: int) -> set[int]:
