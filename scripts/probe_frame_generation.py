@@ -73,6 +73,28 @@ ENCODER_KWARGS = dict(
 )
 
 
+def _read_frames(proc, size: int):
+    """Yield `size`-byte frames from the decoder's stdout until it ends."""
+    try:
+        while True:
+            buffer = proc.stdout.read(size)
+            if len(buffer) < size:
+                return
+            yield buffer
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def _largest_undetected(rows, count: int) -> set[int]:
+    """Frame indices of the `count` largest changes that HIGH did not detect.
+
+    `rows` holds (change, index, MEDIUM fired, HIGH fired); the strips are written with HIGH.
+    """
+    missed = sorted((row for row in rows if not row[3]), reverse=True)
+    return {index for _, index, _, _ in missed[:count]}
+
+
 @app.function(gpu="RTX-PRO-6000", cpu=6, memory=32768, timeout=1800,
               volumes={"/jobs": vol}, single_use_containers=True)
 def case(name: str, frames: int = 600, skip: int = 0) -> str:  # noqa: PLR0915
@@ -119,18 +141,11 @@ def case(name: str, frames: int = 600, skip: int = 0) -> str:  # noqa: PLR0915
                     ":flags=bicubic+accurate_rnd+full_chroma_int",
              "-frames:v", str(count), "-f", "rawvideo", "-pix_fmt", pix_fmt, "pipe:1"],
             stdout=subprocess.PIPE)
-        try:
-            while True:
-                buffer = proc.stdout.read(size)
-                if len(buffer) < size:
-                    return
-                if pix_fmt == "x2bgr10le":
-                    yield np.frombuffer(buffer, dtype="<i4").reshape(height, width)
-                else:
-                    yield np.frombuffer(buffer, dtype=np.uint8).reshape(height, width, 3)
-        finally:
-            proc.kill()
-            proc.wait()
+        for buffer in _read_frames(proc, size):
+            if pix_fmt == "x2bgr10le":
+                yield np.frombuffer(buffer, dtype="<i4").reshape(height, width)
+            else:
+                yield np.frombuffer(buffer, dtype=np.uint8).reshape(height, width, 3)
 
     def to_cuda(frame):
         """(H,W,3) uint8 -> (3,H,W) float [0,1] on the GPU, as _upscale_rgb_batch does."""
@@ -318,7 +333,7 @@ def case(name: str, frames: int = 600, skip: int = 0) -> str:  # noqa: PLR0915
                 p(f"pair {index - 1}->{index}: change {change:.4f}, auto MEDIUM {medium}, HIGH {high}")
             for change, index, medium, high in sorted(r for r in rows if r[2] or r[3]):
                 p(f"fired at pair {index - 1}->{index}: change {change:.4f} (MEDIUM {medium}, HIGH {high})")
-            wanted = {index for _, index, _, high in top[:16]}
+            wanted = _largest_undetected(rows, 16)
             previous = None
             for index, frame in enumerate(decode(frames, skip)):
                 current = to_cuda(frame)
