@@ -275,9 +275,10 @@ and product work, then deferred refinements.
   times on a 304 MB clip; a 200 MB local `put_file` of a spooled file did not reproduce it. The
   `/uploads` parts route works (it stores parts by path), so the client could not upload in one
   request but the same file went through in parts.
-- [E3.1][desk][modal] Find the cause and fix the single-request route, or make `modal_client.py`
-  always upload in parts. Gate: a test of the chosen path, and one paid run of a 300 MB clip
-  through the default client command.
+- [E3.1][desk] Find the cause and fix the single-request route, or make `modal_client.py`
+  always upload in parts. Gate: `gate` and a unit test of the chosen path.
+- [E3.2][owner][modal] One paid run of a 300 MB clip through the default client command on a
+  fresh deploy. Gate: the output downloads, recorded in the log. Needs: E3.1.
 
 ## Explicit non-goals
 
