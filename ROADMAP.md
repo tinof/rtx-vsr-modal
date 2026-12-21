@@ -182,7 +182,10 @@ and product work, then deferred refinements.
   Dolby Vision tone mapping on OLED TVs (e.g. LG C9).
 - **Decided 2026-12-14 (owner):** `mkvdovi` runs as a local post-step in `modal_client.py`
   (`--dovi`, CPU analysis, bit-identical to CUDA); running it in the Modal GPU worker was not taken.
-- [F8.2][desk] Add `--dovi` to `modal_client.py`: run `mkvdovi` on the downloaded MKV, passing
+- **Confirmed 2026-12-21 (owner, `hdr-analyze` E19.5):** still a local post-step, now on the Oracle
+  host without a GPU: the measuring pass goes to Modal through `hdr-analyze`'s
+  `tools/modal_gpu/mkvdovi_modal.py`, and the conversion runs locally.
+- [F8.2][desk] Add `--dovi` to `modal_client.py`: run `mkvdovi_modal.py` on the downloaded MKV, passing
   `--peak-estimator percentile` for TrueHDR MKV outputs and refusing non-HDR/non-MKV combinations
   with a clear error, and document it in `README.md`. Gate: `gate` and unit tests covering the
   command invocation and rejection paths. Needs: E2.2.
@@ -263,6 +266,18 @@ and product work, then deferred refinements.
   `insert_sei_before_irap_slice` (`:206`), `patch_cll_sei` (`:248`), `parse_hdr_settings`
   (`:71`), `_normalize_quality` (`rtx_vsr/config.py:203`), `_hevc_level` (`rtx_vsr/codecs.py:60`).
 - **Decided 2026-12-14 (owner):** add pytest as a dev dependency; declining it was not taken.
+
+### E3: single-request uploads fail
+
+- **Status:** Open (found 2026-12-21). A deploy made with modal 1.6.4 answers every
+  `POST /upscale` with a `file` with 500: `jobs_volume.batch_upload` raises `ConflictError: Mount
+  upload content changed` on the spooled request body (`modal_app.py`, `upscale`). Seen 3 of 3
+  times on a 304 MB clip; a 200 MB local `put_file` of a spooled file did not reproduce it. The
+  `/uploads` parts route works (it stores parts by path), so the client could not upload in one
+  request but the same file went through in parts.
+- [E3.1][desk][modal] Find the cause and fix the single-request route, or make `modal_client.py`
+  always upload in parts. Gate: a test of the chosen path, and one paid run of a 300 MB clip
+  through the default client command.
 
 ## Explicit non-goals
 
